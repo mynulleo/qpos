@@ -1,5 +1,5 @@
 <template>
-  <index-page :defaultTable="false" :show_status="false">
+  <index-page :defaultTable="false" :show_status="false" :searchBlock="false" :button="false" :defaultAdvanceFilter="true">
     <template v-slot:search-field>
       <v-select-container title="Select Employee" field="search_data.employee_id" col="4">
         <v-select
@@ -9,7 +9,7 @@
           :options="employees"
           :placeholder="$t('-- Select Employee --')"
           :closeOnSelect="true"
-          @input="search"
+          @update:modelValue="search"
         ></v-select>
       </v-select-container>
 
@@ -226,6 +226,9 @@
                       <span class="font-monospace text-dark" :class="{ 'fw-bold text-primary': !record.id }">
                         {{ record.account_name }}
                       </span>
+                      <div v-if="record.line_narration || record.narration" class="text-muted small" style="font-size: 11px;">
+                        {{ record.line_narration || record.narration }}
+                      </div>
                     </td>
                     <td class="text-end font-monospace" :class="Number(record.dr_amount) > 0 ? 'text-success fw-semibold' : 'text-muted'">
                       {{ Number(record.dr_amount) > 0 ? $filter.formatBDT(record.dr_amount) : '—' }}
@@ -297,7 +300,12 @@
                 <tr v-for="(record, idx) in datas.records" :key="idx">
                   <td>{{ $filter.enFormat(record.voucher_date) }}</td>
                   <td>{{ record.voucherno || '—' }}</td>
-                  <td>{{ record.account_name }}</td>
+                  <td>
+                    <div>{{ record.account_name }}</div>
+                    <div v-if="record.line_narration || record.narration" class="text-muted" style="font-size: 10px;">
+                      {{ record.line_narration || record.narration }}
+                    </div>
+                  </td>
                   <td class="text-end">{{ Number(record.dr_amount) > 0 ? $filter.formatBDT(record.dr_amount) : '—' }}</td>
                   <td class="text-end">{{ Number(record.cr_amount) > 0 ? $filter.formatBDT(record.cr_amount) : '—' }}</td>
                   <td class="text-end fw-bold">{{ $filter.formatBDT(record.running_balance) }}</td>
@@ -393,6 +401,12 @@ export default {
           moment(this.search_data.to_date).format("D MMM, YYYY")
         );
       }
+      if (this.search_data.from_date) {
+        return this.$t("From") + " " + moment(this.search_data.from_date).format("D MMM, YYYY");
+      }
+      if (this.search_data.to_date) {
+        return this.$t("Up to") + " " + moment(this.search_data.to_date).format("D MMM, YYYY");
+      }
       return this.$t("All Available Dates");
     },
 
@@ -420,7 +434,12 @@ export default {
 
   methods: {
     search() {
-      if (!this.search_data.employee_id) return;
+      if (!this.search_data.employee_id) {
+        this.datas = { employee: null, opening_balance: 0, records: [] };
+        this.$root.tableSpinner = false;
+        this.$root.spinner = false;
+        return;
+      }
       this.getEmployeeLedger();
     },
 
@@ -443,7 +462,11 @@ export default {
     },
 
     getEmployeeLedger() {
-      if (!this.search_data.employee_id) return;
+      if (!this.search_data.employee_id) {
+        this.$root.tableSpinner = false;
+        this.$root.spinner = false;
+        return;
+      }
       this.$root.tableSpinner = true;
       axios
         .get("report/employeeledger/", { params: this.search_data })
@@ -458,10 +481,6 @@ export default {
           this.$root.spinner = false;
         });
     },
-
-    print(divId, model) {
-      this.$htmlToPaper(divId);
-    }
   },
 
   created() {

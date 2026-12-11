@@ -384,10 +384,7 @@ class LibController extends Controller
     public function getAllAccounts()
     {
         return Account::where('status', 'active')
-            ->select(
-                'id',
-                DB::raw("CONCAT(account_code, ' - ', account_name) as name")
-            )
+            ->select('id', 'account_code', 'account_name')
             ->get();
     }
 
@@ -438,10 +435,7 @@ class LibController extends Controller
     {
         return Account::where('status', 1)
             ->where('is_group', 1)
-            ->select(
-                'id',
-                DB::raw("CONCAT(account_code, ' - ', account_name) as name")
-            )
+            ->select('id', 'account_code', 'account_name')
             ->get();
     }
 

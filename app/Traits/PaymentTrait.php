@@ -14,6 +14,8 @@ use App\Models\PaymentDetail;
 use App\Models\Purchase;
 use App\Models\Grn;
 use App\Models\SalarySheetDetail;
+use App\Models\SalesReturn;
+use App\Models\SalesReturnAdjustment;
 
 trait PaymentTrait
 {
@@ -30,32 +32,94 @@ trait PaymentTrait
      */
     public function clientDueInvoices($clientid)
     {
+        if (!is_numeric($clientid) || (int) $clientid <= 0) {
+            return [];
+        }
+
         $datas = [];
 
-        $invoices = Invoice::where('client_id', $clientid)->where('is_closed', 0)->get();
+        $invoices = Invoice::where('client_id', (int) $clientid)->where('is_closed', 0)->get();
 
         if ($invoices) {
+            $receivableAccountId = $this->getAccountID('accounts-receivable');
             foreach ($invoices as $idata) {
 
                 $paid_amount = $this->getRefPaidAmount('Invoice', $idata->id);
+                $return_adjusted = $this->getRefReturnAdjustedAmount($idata->id);
 
-                $due_amount = $idata->amount - $paid_amount;
+                $due_amount = round((float) $idata->amount - $paid_amount - $return_adjusted, 2);
+                if ($due_amount <= 0) {
+                    continue;
+                }
 
                 $data = [
-                    'reference_type'    => 'Invoice',
-                    'reference_id'      => $idata->id,
-                    'account_id'        => $this->getAccountID('accounts-receivable'),
-                    'reference_info'    => $idata->invoice_no . '-' . date('d M, Y', strtotime($idata->invoice_date)),
-                    'amount'            => $idata->amount,
-                    'paid_amount'       => $paid_amount,
-                    'due_amount'        => $due_amount,
-                    'ref_module'        => 'Invoice',
-                    'ref_module_id'     => $idata->id,
+                    'reference_type'         => 'Invoice',
+                    'reference_id'           => $idata->id,
+                    'account_id'             => $receivableAccountId,
+                    'reference_info'         => $idata->invoice_no . '-' . date('d M, Y', strtotime($idata->invoice_date)),
+                    'amount'                 => $idata->amount,
+                    'cash_paid_amount'       => round($paid_amount, 2),
+                    'return_adjusted_amount' => round($return_adjusted, 2),
+                    'paid_amount'            => round($paid_amount + $return_adjusted, 2),
+                    'due_amount'             => $due_amount,
+                    'ref_module'             => 'Invoice',
+                    'ref_module_id'          => $idata->id,
                 ];
                 $datas[] = $data;
             }
         }
         return $datas;
+    }
+
+    /**
+     * Retrieve unsettled Sales Return credits for a client.
+     */
+    public function clientUnsettledReturnCredits($clientid)
+    {
+        if (!is_numeric($clientid) || (int) $clientid <= 0) {
+            return [];
+        }
+
+        $receivableAccountId = $this->getAccountID('accounts-receivable');
+        $returns = SalesReturn::with('invoice:id,invoice_no')
+            ->where('client_id', (int) $clientid)
+            ->where('status', 'active')
+            ->where('is_settled', 0)
+            ->whereNull('deleted_at')
+            ->orderByDesc('id')
+            ->get();
+
+        $credits = [];
+        foreach ($returns as $sr) {
+            $remaining = round((float) $sr->remaining_credit, 2);
+            if ($remaining <= 0.01) {
+                continue;
+            }
+
+            $credits[] = [
+                'id'                  => $sr->id,
+                'reference_type'      => 'SalesReturn',
+                'reference_id'        => $sr->id,
+                'account_id'          => $receivableAccountId,
+                'return_no'           => $sr->return_no,
+                'return_date'         => $sr->return_date,
+                'invoice_id'          => $sr->invoice_id,
+                'invoice_no'          => $sr->invoice?->invoice_no,
+                'reference_info'      => $sr->return_no . ($sr->invoice ? ' (Inv: ' . $sr->invoice->invoice_no . ')' : '') . ' - ' . date('d M, Y', strtotime($sr->return_date)),
+                'total_refund_amount' => round((float) $sr->total_refund_amount, 2),
+                'refunded_amount'     => round((float) $sr->refunded_amount, 2),
+                'adjusted_amount'     => round((float) $sr->adjusted_amount, 2),
+                'remaining_credit'    => $remaining,
+                'amount'              => $remaining,
+                'paid_amount'         => round((float) $sr->refunded_amount + (float) $sr->adjusted_amount, 2),
+                'due_amount'          => $remaining,
+                'settlement_type'     => $sr->settlement_type,
+                'ref_module'          => 'Client',
+                'ref_module_id'       => $sr->client_id,
+            ];
+        }
+
+        return $credits;
     }
 
     public function EmployeeLoanInstallment($empid)
@@ -347,8 +411,22 @@ trait PaymentTrait
         $paid_amt = PaymentDetail::where('reference_type', $ref_type)
             ->where('reference_id', $ref_id)
             ->whereNull('deleted_at')
+            ->whereHas('payment', function ($q) {
+                $q->whereNull('deleted_at');
+            })
             ->sum('amount');
         return (float) $paid_amt;
+    }
+
+    public function getRefReturnAdjustedAmount($invoice_id)
+    {
+        $adjusted = SalesReturnAdjustment::where('invoice_id', $invoice_id)
+            ->whereNull('deleted_at')
+            ->whereHas('salesReturn', function ($q) {
+                $q->whereNull('deleted_at');
+            })
+            ->sum('adjusted_amount');
+        return (float) $adjusted;
     }
 
     /**
@@ -390,11 +468,20 @@ trait PaymentTrait
                 $invoice = Invoice::find($reference_id);
                 if ($invoice) {
                     $invAmount = (float) $invoice->amount;
-                    $isClosed = ($invAmount > 0 && $paidAmount >= ($invAmount - 0.01)) || $force_closed;
+                    $returnAdjusted = $this->getRefReturnAdjustedAmount($reference_id);
+                    $isClosed = ($invAmount > 0 && ($paidAmount + $returnAdjusted) >= ($invAmount - 0.01)) || $force_closed;
                     $invoice->update([
-                        'paid_amount' => $paidAmount,
-                        'is_closed'   => $isClosed ? 1 : 0,
+                        'paid_amount'            => $paidAmount,
+                        'return_adjusted_amount' => $returnAdjusted,
+                        'is_closed'              => $isClosed ? 1 : 0,
                     ]);
+                }
+                break;
+
+            case 'SalesReturn':
+                $salesReturn = SalesReturn::find($reference_id);
+                if ($salesReturn) {
+                    $salesReturn->recalculateSettlement();
                 }
                 break;
 

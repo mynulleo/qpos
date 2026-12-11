@@ -50,16 +50,18 @@ let filters = {
         return this.formatBDT(amount);
     },
 
-    formatBDT(amount) {
-        if (!amount || isNaN(amount)) return "৳ 0.00";
+    formatBDTNumber(amount) {
+        const f = parseFloat(amount);
+        if (isNaN(f)) return "0.00";
 
-        return (
-            "৳ " +
-            Number(amount).toLocaleString("en-BD", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-            })
-        );
+        return f.toLocaleString("en-IN", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+        });
+    },
+
+    formatBDT(amount) {
+        return "৳ " + this.formatBDTNumber(amount);
     },
 
     numberToBanglaWords(number) {

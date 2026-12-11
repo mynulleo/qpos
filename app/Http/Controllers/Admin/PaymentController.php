@@ -11,7 +11,9 @@ use App\Models\Payment;
 use App\Models\Voucher;
 use App\Models\PaymentDetail;
 use App\Models\VoucherDetail;
+use App\Models\Invoice;
 use App\Models\SalesReturn;
+use App\Models\SalesReturnAdjustment;
 use App\Models\WarrantyClaim;
 use App\Traits\PaymentTrait;
 use App\Traits\VoucherTrait;
@@ -275,43 +277,150 @@ class PaymentController extends BaseController
     public function store(Request $request)
     {
         if ($this->validateCheck($request)) {
+            DB::beginTransaction();
             try {
                 $data = $request->all();
-                $data['payslipno'] = Payment::getPaySlipNo();
-                $data['payment_date'] = vue_to_server_date($data['payment_date']);
-                $data['module'] = $data['ref_module'] ?? null;
-                $data['module_id'] = $data['ref_module_id'] ?? null;
-                $data['bank_id'] = $data['bank_id'] ?? null;
+                $paymentDetails = $data['payment_details'] ?? [];
+                $returnAdjustments = $data['return_adjustments'] ?? [];
+                unset($data['payment_details'], $data['return_adjustments']);
 
-                $payment_details = $data['payment_details'];
-                unset($data['payment_details']);
-                // push the insert text
-                $res = Payment::create($data);
-                if ($res && !empty($payment_details)) {
-                    foreach ($payment_details as $detail) {
-                        $res->payment_details()->create([
-                            'payment_id'     => $res->id,
-                            'reference_type' => $detail['reference_type'],
-                            'reference_id'   => $detail['reference_id'],
-                            'account_id'     => $detail['account_id'] ?? 0,
-                            'amount'         => $detail['amount'],
-                            'is_closed'      => !empty($detail['is_closed']) ? 1 : 0,
-                        ]);
-                        $this->recalculateReference($detail['reference_type'], $detail['reference_id'], !empty($detail['is_closed']));
+                $cashAmount = round((float) ($data['amount'] ?? 0), 2);
+                $discountAmount = round((float) ($data['discount'] ?? 0), 2);
+                $paymentDate = !empty($data['payment_date']) ? vue_to_server_date($data['payment_date']) : now()->toDateString();
+
+                // Apply any Sales Return credits against Invoices first (no Cash/Bank movement)
+                $appliedAdjustments = [];
+                if (!empty($returnAdjustments) && is_array($returnAdjustments)) {
+                    foreach ($returnAdjustments as $adj) {
+                        $srId = (int) ($adj['sales_return_id'] ?? 0);
+                        $invId = (int) ($adj['invoice_id'] ?? 0);
+                        $adjAmount = round((float) ($adj['amount'] ?? 0), 2);
+                        if ($srId <= 0 || $invId <= 0 || $adjAmount <= 0) {
+                            continue;
+                        }
+
+                        $salesReturn = SalesReturn::lockForUpdate()->find($srId);
+                        if (!$salesReturn || $salesReturn->status !== 'active') {
+                            throw new Exception("Sales Return #{$srId} not found or inactive.");
+                        }
+
+                        $remainingCredit = round((float) $salesReturn->remaining_credit, 2);
+                        if ($adjAmount > ($remainingCredit + 0.01)) {
+                            throw new Exception("Adjusted amount ({$adjAmount}) exceeds remaining credit ({$remainingCredit}) on {$salesReturn->return_no}.");
+                        }
+                        $adjAmount = min($adjAmount, $remainingCredit);
+
+                        $invoice = Invoice::lockForUpdate()->find($invId);
+                        if (!$invoice) {
+                            throw new Exception("Invoice #{$invId} not found.");
+                        }
+
+                        $paidCash = $this->getRefPaidAmount('Invoice', $invoice->id);
+                        $prevAdj = $this->getRefReturnAdjustedAmount($invoice->id);
+                        $invDue = max(0, round((float) $invoice->amount - $paidCash - $prevAdj, 2));
+                        if ($adjAmount > ($invDue + 0.01)) {
+                            throw new Exception("Adjusted amount ({$adjAmount}) exceeds remaining due ({$invDue}) on Invoice {$invoice->invoice_no}.");
+                        }
+                        $adjAmount = min($adjAmount, $invDue);
+                        if ($adjAmount <= 0) {
+                            continue;
+                        }
+
+                        $appliedAdjustments[] = [
+                            'sales_return' => $salesReturn,
+                            'invoice'      => $invoice,
+                            'amount'       => $adjAmount,
+                        ];
                     }
                 }
 
-                if (!empty($request->employee_id)) {
-                    $this->createEmployeeVoucher($request, $res->id);
-                } else {
-                    $this->createVoucherFromPayment($request, $res->id);
+                if ($cashAmount <= 0 && $discountAmount <= 0 && empty($appliedAdjustments)) {
+                    throw new Exception('Please enter a payment amount or apply a return credit.');
                 }
 
-                return $this->responseReturn("create", $res);
+                $res = null;
+                if ($cashAmount > 0 || $discountAmount > 0) {
+                    $data['payslipno'] = Payment::getPaySlipNo();
+                    $data['payment_date'] = $paymentDate;
+                    $data['module'] = $data['ref_module'] ?? null;
+                    $data['module_id'] = $data['ref_module_id'] ?? null;
+                    $data['bank_id'] = $data['bank_id'] ?? null;
+
+                    $res = Payment::create($data);
+                    if ($res && !empty($paymentDetails)) {
+                        foreach ($paymentDetails as $detail) {
+                            if ((float) ($detail['amount'] ?? 0) <= 0) {
+                                continue;
+                            }
+                            $res->payment_details()->create([
+                                'payment_id'     => $res->id,
+                                'reference_type' => $detail['reference_type'],
+                                'reference_id'   => $detail['reference_id'],
+                                'account_id'     => $detail['account_id'] ?? 0,
+                                'amount'         => $detail['amount'],
+                                'is_closed'      => !empty($detail['is_closed']) ? 1 : 0,
+                            ]);
+                            $this->recalculateReference($detail['reference_type'], $detail['reference_id'], !empty($detail['is_closed']));
+                        }
+                    }
+
+                    if (!empty($request->employee_id)) {
+                        $this->createEmployeeVoucher($request, $res->id);
+                    } else {
+                        $this->createVoucherFromPayment($request, $res->id);
+                    }
+                }
+
+                // Persist return adjustments (linked to payment if any cash payment also occurred)
+                $touchedReturnIds = [];
+                $touchedInvoiceIds = [];
+                foreach ($appliedAdjustments as $item) {
+                    SalesReturnAdjustment::create([
+                        'sales_return_id' => $item['sales_return']->id,
+                        'invoice_id'      => $item['invoice']->id,
+                        'payment_id'      => $res?->id,
+                        'client_id'       => $data['client_id'] ?? $item['invoice']->client_id ?? $item['sales_return']->client_id,
+                        'adjusted_amount' => $item['amount'],
+                        'adjustment_date' => $paymentDate,
+                        'note'            => 'Adjusted via Payment Module' . ($res ? ' (' . $res->payslipno . ')' : ''),
+                        'created_by'      => auth('admin')->id(),
+                        'status'          => 'active',
+                    ]);
+                    $touchedReturnIds[$item['sales_return']->id] = true;
+                    $touchedInvoiceIds[$item['invoice']->id] = true;
+                }
+
+                foreach (array_keys($touchedReturnIds) as $srId) {
+                    $this->recalculateReference('SalesReturn', $srId);
+                }
+                foreach (array_keys($touchedInvoiceIds) as $invId) {
+                    $this->recalculateReference('Invoice', $invId);
+                }
+
+                DB::commit();
+
+                if ($res) {
+                    return $this->responseReturn("create", $res);
+                }
+
+                return response()->json([
+                    'message'          => 'Return credit adjusted successfully!',
+                    'return_adjusted'  => true,
+                    'adjustment_count' => count($appliedAdjustments),
+                ], 201);
             } catch (Exception $ex) {
-                return response()->json(['exception' => $ex->errorInfo ?? $ex->getMessage()], 422);
+                DB::rollBack();
+                return response()->json(['exception' => $ex->errorInfo ?? $ex->getMessage(), 'message' => $ex->getMessage()], 422);
             }
         }
+    }
+
+    /**
+     * Get unsettled Sales Return credits for a client.
+     */
+    public function clientReturnCredits($clientid = null)
+    {
+        return response()->json($this->clientUnsettledReturnCredits($clientid));
     }
 
     /**
@@ -426,9 +535,11 @@ class PaymentController extends BaseController
                         $refUrl = $d->reference_id ? "/warrantyClaim/{$d->reference_id}" : null;
                         break;
                     case 'SalesReturn':
-                        $refDocNo = optional($d->sales_return)->return_no;
+                        $sr = $d->sales_return ?: SalesReturn::where('payment_id', $d->payment_id)->first();
+                        $refDocNo = optional($sr)->return_no;
                         $refUrl = "/report/salesreturn";
-                        $refTotal = (float)optional($d->sales_return)->total_refund_amount;
+                        $refDate = optional($sr)->return_date;
+                        $refTotal = (float) optional($sr)->total_refund_amount;
                         break;
                     case 'Expense':
                     case 'OfficeExpense':
@@ -529,8 +640,8 @@ class PaymentController extends BaseController
                     $result['party_name']   = optional($inv->client)->name;
                     $result['party_mobile'] = optional($inv->client)->mobile;
                     $result['total_amount'] = (float)$inv->amount;
-                    $result['paid_amount']  = (float)$inv->paid_amount;
-                    $result['due_amount']   = max(0, (float)$inv->amount - (float)$inv->paid_amount);
+                    $result['paid_amount']  = (float)$inv->paid_amount + (float)($inv->return_adjusted_amount ?? 0);
+                    $result['due_amount']   = max(0, (float)$inv->amount - $result['paid_amount']);
                     $result['status']       = $result['due_amount'] <= 0 ? 'Fully Paid' : 'Payment Due';
                     $result['note']         = optional($inv->client)->address ? "Client Address: " . $inv->client->address : null;
                     $result['url']          = "/invoice/{$inv->id}";
@@ -617,6 +728,32 @@ class PaymentController extends BaseController
                             'unit'        => 'Pcs',
                             'unit_price'  => 0,
                             'total_price' => 0,
+                        ];
+                    }
+                }
+                break;
+
+            case 'SalesReturn':
+                $sr = SalesReturn::with(['client', 'invoice', 'details.item.unit'])->find($id);
+                if ($sr) {
+                    $result['doc_no']       = $sr->return_no;
+                    $result['date']         = $sr->return_date;
+                    $result['party_name']   = optional($sr->client)->name;
+                    $result['party_mobile'] = optional($sr->client)->mobile;
+                    $result['total_amount'] = (float) $sr->total_refund_amount;
+                    $result['paid_amount']  = (float) $sr->refunded_amount + (float) $sr->adjusted_amount;
+                    $result['due_amount']   = (float) $sr->remaining_credit;
+                    $result['status']       = $sr->is_settled ? 'Settled' : 'Credit Available';
+                    $result['note']         = $sr->invoice ? "From Invoice #" . $sr->invoice->invoice_no : null;
+                    $result['url']          = "/report/salesreturn";
+                    foreach ($sr->details as $d) {
+                        $result['items'][] = [
+                            'title'       => optional($d->item)->title ?: 'Item',
+                            'code'        => optional($d->item)->barcode ?: $d->serial_no,
+                            'qty'         => (float) $d->qty,
+                            'unit'        => optional(optional($d->item)->unit)->title ?: 'Pcs',
+                            'unit_price'  => (float) $d->rate,
+                            'total_price' => (float) $d->refund_amount,
                         ];
                     }
                 }
@@ -836,19 +973,31 @@ class PaymentController extends BaseController
             // 2. Soft-delete all related vouchers and voucher details
             $this->removeVoucherByPaymentID($payment->id);
 
-            // 3. Clear payment_id from SalesReturn / WarrantyClaim if attached
+            // 3. Clear payment_id from SalesReturn / WarrantyClaim if attached, and collect return IDs for recalc
+            $linkedReturnIds = SalesReturn::where('payment_id', $payment->id)->pluck('id')->toArray();
             SalesReturn::where('payment_id', $payment->id)->update(['payment_id' => null]);
             WarrantyClaim::where('payment_id', $payment->id)->update(['payment_id' => null]);
 
-            // 4. Payment details (soft delete)
+            // 4. Collect any return adjustments tied to this payment & soft-delete them
+            $adjRecords = SalesReturnAdjustment::where('payment_id', $payment->id)->get();
+            foreach ($adjRecords as $adj) {
+                $linkedReturnIds[] = $adj->sales_return_id;
+                $references[] = ['reference_type' => 'Invoice', 'reference_id' => $adj->invoice_id];
+                $adj->delete();
+            }
+
+            // 5. Payment details (soft delete)
             $payment->payment_details()->delete();
 
-            // 5. Payment (soft delete)
+            // 6. Payment (soft delete)
             $payment->delete();
 
-            // 6. Recalculate reference tables after payment and details are soft-deleted
+            // 7. Recalculate reference tables after payment and details are soft-deleted
             foreach ($references as $ref) {
                 $this->recalculateReference($ref['reference_type'], $ref['reference_id'], false);
+            }
+            foreach (array_unique($linkedReturnIds) as $srId) {
+                $this->recalculateReference('SalesReturn', $srId, false);
             }
 
             DB::commit();

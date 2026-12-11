@@ -93,6 +93,7 @@ Route::middleware(['auth:admin', 'tenantDB', 'checkExpiry'])->group(function () 
     Route::get('getitemstock/{itemid}', [App\Http\Controllers\Admin\ItemController::class, 'getItemStock'])->name('getItemStock');
     Route::get('getsalarysheetdata', [App\Http\Controllers\Admin\SalarySheetController::class, 'getsalarysheetdata']);
     Route::get('getclientdueinvoices/{clientid?}', [App\Http\Controllers\Admin\PaymentController::class, 'clientDueInvoices'])->name('Payment.clientDueInvoices');
+    Route::get('getclientreturncredits/{clientid?}', [App\Http\Controllers\Admin\PaymentController::class, 'clientReturnCredits'])->name('Payment.clientReturnCredits');
     Route::get('getclientbyid/{clientid?}', [App\Http\Controllers\Admin\ClientController::class, 'getClientByID'])->name('Client.getClientByID');
     Route::get('getsupplierbyid/{supid?}', [App\Http\Controllers\Admin\SupplierController::class, 'getSupplierByID'])->name('Supplier.getSupplierByID');
     Route::get('getpurchaseinvoices/{supid?}', [App\Http\Controllers\Admin\PaymentController::class, 'supplierPurchaseInvoices'])->name('Payment.supplierPurchaseInvoices');
@@ -134,6 +135,7 @@ Route::middleware(['auth:admin', 'tenantDB', 'checkExpiry'])->group(function () 
     Route::post('pos/checkout', [App\Http\Controllers\Admin\PosController::class, 'checkout']);
     Route::get('pos/search-invoices-return', [App\Http\Controllers\Admin\PosController::class, 'searchInvoicesForReturn']);
     Route::post('pos/process-return', [App\Http\Controllers\Admin\PosController::class, 'processReturn']);
+    Route::get('pos/return-credit', [App\Http\Controllers\Admin\PosController::class, 'lookupReturnCredit']);
     Route::post('pos/convert-points', [App\Http\Controllers\Admin\PosController::class, 'convertPoints']);
     Route::get('report/coupon', [App\Http\Controllers\Admin\ReportController::class, 'coupon']);
 

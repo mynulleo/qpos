@@ -2086,120 +2086,154 @@ trait ReportTrait
         ]);
     }
 
-    public function getClientLedger($searchdata)
+    /**
+     * Resolve optional from/to date filters for entity ledgers.
+     * When omitted, returns nulls so the ledger returns all available dates.
+     */
+    private function resolveEntityLedgerDates($searchdata): array
     {
-        $from = !empty($searchdata['from_date'])
-            ? vue_to_server_date($searchdata['from_date'])
-            : date('Y-m-01');
+        return [
+            !empty($searchdata['from_date']) ? vue_to_server_date($searchdata['from_date']) : null,
+            !empty($searchdata['to_date']) ? vue_to_server_date($searchdata['to_date']) : null,
+        ];
+    }
 
-        $to = !empty($searchdata['to_date'])
-            ? vue_to_server_date($searchdata['to_date'])
-            : date('Y-m-t');
+    /**
+     * Base query for soft-delete-safe entity ledger entries filtered to relevant accounts.
+     */
+    private function entityLedgerBaseQuery(string $referenceType, $referenceId, array $accountIds)
+    {
+        $accountIds = array_values(array_filter($accountIds));
 
-        $client_id = $searchdata['client_id'] ?? null;
-
-        if (!$client_id) {
-            return response()->json([
-                'client'          => null,
-                'opening_balance' => 0,
-                'records'         => []
-            ], 200);
-        }
-
-        $client = Client::find($client_id);
-        if (!$client) {
-            return response()->json([
-                'client'          => null,
-                'opening_balance' => 0,
-                'records'         => []
-            ], 200);
-        }
-
-        $receivableAccountId = Account::where('system_key_name', 'accounts-receivable')->first()?->id; // Accounts Receivable
-
-        //Opening Balance (Before from_date)
-        $openingBalance = VoucherDetail::query()
+        $query = VoucherDetail::query()
             ->join('vouchers', 'voucher_details.voucher_id', '=', 'vouchers.id')
-            ->where('voucher_details.reference_type', 'Client')
-            ->where('voucher_details.reference_id', $client_id)
-            ->where('voucher_details.account_id', $receivableAccountId)
-            ->whereDate('vouchers.voucher_date', '<', $from)
-            ->sum(DB::raw('voucher_details.dr_amount - voucher_details.cr_amount'));
+            ->join('accounts', 'voucher_details.account_id', '=', 'accounts.id')
+            ->whereNull('vouchers.deleted_at')
+            ->whereNull('voucher_details.deleted_at')
+            ->where('voucher_details.reference_type', $referenceType)
+            ->where('voucher_details.reference_id', $referenceId);
 
-        // Ledger rows (from_date to to_date)
-        $ledger = VoucherDetail::query()
+        if (!empty($accountIds)) {
+            $query->whereIn('voucher_details.account_id', $accountIds);
+        }
+
+        return $query;
+    }
+
+    /**
+     * Fetch ordered ledger rows for a given date range (or all dates when from/to are null).
+     */
+    private function fetchEntityLedgerRows(string $referenceType, $referenceId, array $accountIds, ?string $from, ?string $to)
+    {
+        $query = $this->entityLedgerBaseQuery($referenceType, $referenceId, $accountIds)
             ->select([
                 'voucher_details.id',
                 'voucher_details.voucher_id',
                 'voucher_details.account_id',
                 'voucher_details.dr_amount',
                 'voucher_details.cr_amount',
+                'voucher_details.line_narration',
                 'voucher_details.created_at',
                 'vouchers.voucherno',
                 'vouchers.voucher_date',
+                'vouchers.voucher_type',
+                'vouchers.source',
+                'vouchers.source_id',
+                'vouchers.narration',
                 'accounts.account_name',
                 'accounts.account_type',
-            ])
-            ->join('vouchers', 'voucher_details.voucher_id', '=', 'vouchers.id')
-            ->join('accounts', 'voucher_details.account_id', '=', 'accounts.id')
-            ->where('voucher_details.reference_type', 'Client')
-            ->where('voucher_details.reference_id', $client_id)
-            ->whereBetween('vouchers.voucher_date', [$from, $to])
+            ]);
+
+        if ($from && $to) {
+            $query->whereBetween('vouchers.voucher_date', [$from, $to]);
+        } elseif ($from) {
+            $query->whereDate('vouchers.voucher_date', '>=', $from);
+        } elseif ($to) {
+            $query->whereDate('vouchers.voucher_date', '<=', $to);
+        }
+
+        return $query
             ->orderBy('vouchers.voucher_date')
             ->orderBy('voucher_details.id')
             ->get();
+    }
 
-        //Running Balance with Opening Balance
-        $balance = (float) $openingBalance;
+    /**
+     * Build the opening balance row prepended to entity ledgers.
+     */
+    private function makeOpeningBalanceRow(string $label, ?string $date, float $openingBalance): object
+    {
+        return (object) [
+            'id'              => null,
+            'voucher_id'      => null,
+            'account_id'      => null,
+            'dr_amount'       => 0,
+            'cr_amount'       => 0,
+            'line_narration'  => null,
+            'created_at'      => null,
+            'voucherno'       => null,
+            'voucher_date'    => $date,
+            'voucher_type'    => null,
+            'source'          => null,
+            'source_id'       => null,
+            'narration'       => null,
+            'account_name'    => $label,
+            'account_type'    => null,
+            'running_balance' => $openingBalance,
+        ];
+    }
 
-        $ledger = $ledger->map(function ($row) use (&$balance, $receivableAccountId) {
+    public function getClientLedger($searchdata)
+    {
+        [$from, $to] = $this->resolveEntityLedgerDates($searchdata);
+        $client_id = $searchdata['client_id'] ?? null;
 
-            if ((int)$row->account_id === $receivableAccountId) {
-                $balance += (float)$row->dr_amount - (float)$row->cr_amount;
-            }
+        if (!$client_id || !($client = Client::find($client_id))) {
+            return response()->json([
+                'client'          => null,
+                'opening_balance' => 0,
+                'records'         => []
+            ], 200);
+        }
 
-            $row->running_balance = $balance;
+        $receivableAccountId = Account::where('system_key_name', 'accounts-receivable')->value('id');
+        $clientSubAccountIds = Account::where('reference_type', 'Client')
+            ->where('reference_id', $client_id)
+            ->pluck('id')
+            ->toArray();
+        $clientAccountIds = array_values(array_unique(array_filter(array_merge([$receivableAccountId], $clientSubAccountIds))));
 
+        $openingBalance = $from
+            ? (float) $this->entityLedgerBaseQuery('Client', $client_id, $clientAccountIds)
+                ->whereDate('vouchers.voucher_date', '<', $from)
+                ->sum(DB::raw('voucher_details.dr_amount - voucher_details.cr_amount'))
+            : 0.0;
+
+        $ledger = $this->fetchEntityLedgerRows('Client', $client_id, $clientAccountIds, $from, $to);
+
+        $balance = $openingBalance;
+        $ledger = $ledger->map(function ($row) use (&$balance) {
+            $balance += (float) $row->dr_amount - (float) $row->cr_amount;
+            $row->running_balance = round($balance, 2);
             return $row;
         });
 
-        // Prepend Opening Balance row
-        $openingRow = (object) [
-            'id'             => null,
-            'voucher_id'     => null,
-            'account_id'     => null,
-            'dr_amount'      => 0,
-            'cr_amount'      => 0,
-            'created_at'     => null,
-            'voucherno'      => null,
-            'voucher_date'   => $from,
-            'account_name'   => 'Previous Due',
-            'account_type'   => null,
-            'running_balance' => $openingBalance,
-        ];
-
-        $ledger->prepend($openingRow);
+        $openingDate = $from ?: ($ledger->first()->voucher_date ?? date('Y-m-d'));
+        $ledger->prepend($this->makeOpeningBalanceRow('Previous Due', $openingDate, $openingBalance));
 
         return response()->json([
             'client'          => $client,
-            'opening_balance' => $openingBalance,
+            'opening_balance' => round($openingBalance, 2),
             'records'         => $ledger
         ]);
     }
 
     public function getSupplierLedger($searchdata)
     {
-        $from = !empty($searchdata['from_date'])
-            ? vue_to_server_date($searchdata['from_date'])
-            : date('Y-m-01');
-
-        $to = !empty($searchdata['to_date'])
-            ? vue_to_server_date($searchdata['to_date'])
-            : date('Y-m-t');
-
+        [$from, $to] = $this->resolveEntityLedgerDates($searchdata);
         $supplier_id = $searchdata['supplier_id'] ?? null;
 
-        if (!$supplier_id) {
+        if (!$supplier_id || !($supplier = Supplier::find($supplier_id))) {
             return response()->json([
                 'supplier'        => null,
                 'opening_balance' => 0,
@@ -2207,90 +2241,34 @@ trait ReportTrait
             ], 200);
         }
 
-        $supplier = Supplier::find($supplier_id);
-        if (!$supplier) {
-            return response()->json([
-                'supplier'        => null,
-                'opening_balance' => 0,
-                'records'         => []
-            ], 200);
-        }
+        $payableAccountId = Account::where('system_key_name', 'accounts-payable')->value('id');
+        $supplierSubAccountIds = Account::where('reference_type', 'Supplier')
+            ->where('reference_id', $supplier_id)
+            ->pluck('id')
+            ->toArray();
+        $supplierAccountIds = array_values(array_unique(array_filter(array_merge([$payableAccountId], $supplierSubAccountIds))));
 
-        $payableAccountId = Account::where('system_key_name', 'accounts-payable')->first()?->id; // Accounts Receivable
+        $openingBalance = $from
+            ? (float) $this->entityLedgerBaseQuery('Supplier', $supplier_id, $supplierAccountIds)
+                ->whereDate('vouchers.voucher_date', '<', $from)
+                ->sum(DB::raw('voucher_details.cr_amount - voucher_details.dr_amount'))
+            : 0.0;
 
-        /**
-         * 🔹 Opening Balance (Before from_date)
-         */
-        $openingBalance = VoucherDetail::query()
-            ->join('vouchers', 'voucher_details.voucher_id', '=', 'vouchers.id')
-            ->where('voucher_details.reference_type', 'Supplier')
-            ->where('voucher_details.reference_id', $supplier_id)
-            ->where('voucher_details.account_id', $payableAccountId)
-            ->whereDate('vouchers.voucher_date', '<', $from)
-            ->sum(DB::raw('voucher_details.cr_amount - voucher_details.dr_amount'));
+        $ledger = $this->fetchEntityLedgerRows('Supplier', $supplier_id, $supplierAccountIds, $from, $to);
 
-        /**
-         * 🔹 Ledger rows (from_date to to_date)
-         */
-        $ledger = VoucherDetail::query()
-            ->select([
-                'voucher_details.id',
-                'voucher_details.voucher_id',
-                'voucher_details.account_id',
-                'voucher_details.dr_amount',
-                'voucher_details.cr_amount',
-                'voucher_details.created_at',
-                'vouchers.voucherno',
-                'vouchers.voucher_date',
-                'accounts.account_name',
-                'accounts.account_type',
-            ])
-            ->join('vouchers', 'voucher_details.voucher_id', '=', 'vouchers.id')
-            ->join('accounts', 'voucher_details.account_id', '=', 'accounts.id')
-            ->where('voucher_details.reference_type', 'Supplier')
-            ->where('voucher_details.reference_id', $supplier_id)
-            ->whereBetween('vouchers.voucher_date', [$from, $to])
-            ->orderBy('vouchers.voucher_date')
-            ->orderBy('voucher_details.id')
-            ->get();
-
-        /**
-         * 🔹 Running Balance with Opening Balance
-         */
-        $balance = (float) $openingBalance;
-
-        $ledger = $ledger->map(function ($row) use (&$balance, $payableAccountId) {
-
-            if ((int)$row->account_id === $payableAccountId) {
-                $balance +=  (float)$row->cr_amount - (float)$row->dr_amount;
-            }
-
-            $row->running_balance = $balance;
+        $balance = $openingBalance;
+        $ledger = $ledger->map(function ($row) use (&$balance) {
+            $balance += (float) $row->cr_amount - (float) $row->dr_amount;
+            $row->running_balance = round($balance, 2);
             return $row;
         });
 
-        /**
-         * 🔹 Prepend Opening Balance row
-         */
-        $openingRow = (object) [
-            'id'             => null,
-            'voucher_id'     => null,
-            'account_id'     => null,
-            'dr_amount'      => 0,
-            'cr_amount'      => 0,
-            'created_at'     => null,
-            'voucherno'      => null,
-            'voucher_date'   => $from,
-            'account_name'   => 'Previous Due',
-            'account_type'   => null,
-            'running_balance' => $openingBalance,
-        ];
-
-        $ledger->prepend($openingRow);
+        $openingDate = $from ?: ($ledger->first()->voucher_date ?? date('Y-m-d'));
+        $ledger->prepend($this->makeOpeningBalanceRow('Previous Due', $openingDate, $openingBalance));
 
         return response()->json([
-            'supplier'  => $supplier,
-            'opening_balance' => $openingBalance,
+            'supplier'        => $supplier,
+            'opening_balance' => round($openingBalance, 2),
             'records'         => $ledger
         ]);
     }
@@ -2404,143 +2382,83 @@ trait ReportTrait
 
     public function getEmployeeLedger($searchdata)
     {
-        $from = !empty($searchdata['from_date'])
-            ? vue_to_server_date($searchdata['from_date'])
-            : date('Y-m-01');
-
-        $to = !empty($searchdata['to_date'])
-            ? vue_to_server_date($searchdata['to_date'])
-            : date('Y-m-t');
-
+        [$from, $to] = $this->resolveEntityLedgerDates($searchdata);
         $employee_id = $searchdata['employee_id'] ?? null;
 
-        if (!$employee_id) {
+        if (!$employee_id || !($employee = Employee::find($employee_id))) {
             return response()->json([
-                'type'    => 'error',
-                'message' => 'Employee ID is required'
-            ], 422);
+                'employee'        => null,
+                'opening_balance' => 0,
+                'records'         => []
+            ], 200);
         }
 
-        $employee = Employee::find($employee_id);
-        if (!$employee) {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Employee not found'
-            ], 404);
-        }
-
-        $accountPayableId = Account::where('system_key_name', 'accounts-payable')->value('id');
-        $payableAccountId = Account::where('system_key_name', 'salary-payable')->value('id');
-        $bonuspayableAccountId = Account::where('system_key_name', 'bonus-payable')->value('id');
-        $commissionPaableAccountID = Account::where('system_key_name', 'commission-payable')->value('id');
+        $accountPayableId         = Account::where('system_key_name', 'accounts-payable')->value('id');
+        $payableAccountId         = Account::where('system_key_name', 'salary-payable')->value('id');
+        $bonusPayableAccountId    = Account::where('system_key_name', 'bonus-payable')->value('id');
+        $commissionPayableAccount = Account::where('system_key_name', 'commission-payable')->value('id');
+        $expensePayableAccountId  = Account::where('system_key_name', 'expense-payable')->value('id');
         $salaryDeductionAccountId = Account::where('system_key_name', 'employee-salary-deduction')->value('id');
-        $loanAccountId    = Account::where('system_key_name', 'employee-loan-receivable')->value('id');
+        $loanAccountId            = Account::where('system_key_name', 'employee-loan-receivable')->value('id');
 
-        if (!$payableAccountId || !$loanAccountId) {
+        $empPayableAccountIds = array_values(array_filter([
+            $accountPayableId,
+            $payableAccountId,
+            $bonusPayableAccountId,
+            $commissionPayableAccount,
+            $expensePayableAccountId,
+        ]));
+
+        $empLoanAccountIds = array_values(array_filter([
+            $loanAccountId,
+            $salaryDeductionAccountId,
+        ]));
+
+        $allEmpAccountIds = array_values(array_unique(array_merge($empPayableAccountIds, $empLoanAccountIds)));
+
+        if (empty($allEmpAccountIds)) {
             return response()->json([
-                'status'  => false,
-                'message' => 'Required accounts not configured (salary-payable / employee-loan-receivable)'
-            ], 500);
+                'employee'        => $employee,
+                'opening_balance' => 0,
+                'records'         => [$this->makeOpeningBalanceRow('Opening Balance', $from ?: date('Y-m-d'), 0)]
+            ], 200);
         }
 
-        /**
-         * 🔹 Opening Balance (Before from_date)
-         */
-        $openingPayable = VoucherDetail::query()
-            ->join('vouchers', 'voucher_details.voucher_id', '=', 'vouchers.id')
-            ->where('voucher_details.reference_type', 'Employee')
-            ->where('voucher_details.reference_id', $employee_id)
-            ->whereIn('voucher_details.account_id', [$accountPayableId, $payableAccountId, $bonuspayableAccountId, $commissionPaableAccountID])
-            ->whereDate('vouchers.voucher_date', '<', $from)
-            ->sum(DB::raw('voucher_details.cr_amount - voucher_details.dr_amount'));
+        $openingPayable = ($from && !empty($empPayableAccountIds))
+            ? (float) $this->entityLedgerBaseQuery('Employee', $employee_id, $empPayableAccountIds)
+                ->whereDate('vouchers.voucher_date', '<', $from)
+                ->sum(DB::raw('voucher_details.cr_amount - voucher_details.dr_amount'))
+            : 0.0;
 
-        $openingLoan = VoucherDetail::query()
-            ->join('vouchers', 'voucher_details.voucher_id', '=', 'vouchers.id')
-            ->where('voucher_details.reference_type', 'Employee')
-            ->where('voucher_details.reference_id', $employee_id)
-            ->whereIn('voucher_details.account_id', [$loanAccountId, $salaryDeductionAccountId])
-            ->whereDate('vouchers.voucher_date', '<', $from)
-            ->sum(DB::raw('voucher_details.dr_amount - voucher_details.cr_amount'));
+        $openingLoan = ($from && !empty($empLoanAccountIds))
+            ? (float) $this->entityLedgerBaseQuery('Employee', $employee_id, $empLoanAccountIds)
+                ->whereDate('vouchers.voucher_date', '<', $from)
+                ->sum(DB::raw('voucher_details.dr_amount - voucher_details.cr_amount'))
+            : 0.0;
 
-        // Net Opening Balance:
-        // (+) means company owes employee
-        // (-) means employee owes company
-        $openingBalance = (float)$openingPayable - (float)$openingLoan;
+        // Net Opening Balance: (+) company owes employee, (-) employee owes company
+        $openingBalance = $openingPayable - $openingLoan;
 
-        /**
-         * 🔹 Ledger rows (from_date to to_date)
-         */
-        $ledger = VoucherDetail::query()
-            ->select([
-                'voucher_details.id',
-                'voucher_details.voucher_id',
-                'voucher_details.account_id',
-                'voucher_details.dr_amount',
-                'voucher_details.cr_amount',
-                'voucher_details.created_at',
-                'vouchers.voucherno',
-                'vouchers.voucher_date',
-                'accounts.account_name',
-                'accounts.account_type',
-            ])
-            ->join('vouchers', 'voucher_details.voucher_id', '=', 'vouchers.id')
-            ->join('accounts', 'voucher_details.account_id', '=', 'accounts.id')
-            ->where('voucher_details.reference_type', 'Employee')
-            ->where('voucher_details.reference_id', $employee_id)
-            ->whereIn('voucher_details.account_id', [$accountPayableId, $payableAccountId, $loanAccountId, $bonuspayableAccountId, $salaryDeductionAccountId, $commissionPaableAccountID])
-            ->whereBetween('vouchers.voucher_date', [$from, $to])
-            ->orderBy('vouchers.voucher_date')
-            ->orderBy('voucher_details.id')
-            ->get();
+        $ledger = $this->fetchEntityLedgerRows('Employee', $employee_id, $allEmpAccountIds, $from, $to);
 
-        /**
-         * 🔹 Running Balance
-         */
-        $balance = (float) $openingBalance;
-
-        $ledger = $ledger->map(function ($row) use (&$balance, $accountPayableId, $payableAccountId, $loanAccountId, $bonuspayableAccountId, $salaryDeductionAccountId, $commissionPaableAccountID) {
-
-            if (
-                (int)$row->account_id === (int)$accountPayableId ||
-                (int)$row->account_id === (int)$payableAccountId ||
-                (int)$row->account_id === (int) $bonuspayableAccountId ||
-                (int)$row->account_id === (int) $commissionPaableAccountID
-            ) {
-                // Employee Payable (Liability): CR increases payable, DR decreases
-                $balance += (float)$row->cr_amount - (float)$row->dr_amount;
+        $balance = $openingBalance;
+        $ledger = $ledger->map(function ($row) use (&$balance, $empPayableAccountIds, $empLoanAccountIds) {
+            $accId = (int) $row->account_id;
+            if (in_array($accId, array_map('intval', $empPayableAccountIds), true)) {
+                $balance += (float) $row->cr_amount - (float) $row->dr_amount;
+            } elseif (in_array($accId, array_map('intval', $empLoanAccountIds), true)) {
+                $balance -= (float) $row->dr_amount - (float) $row->cr_amount;
             }
-
-            if ((int)$row->account_id === (int)$loanAccountId || (int)$row->account_id === (int)$salaryDeductionAccountId) {
-                // Employee Loan Receivable (Asset): DR increases loan (employee owes), CR decreases
-                $balance -= (float)$row->dr_amount - (float)$row->cr_amount;
-            }
-
-            $row->running_balance = $balance;
+            $row->running_balance = round($balance, 2);
             return $row;
         });
 
-        /**
-         * 🔹 Opening Row
-         */
-        $openingRow = (object) [
-            'id'               => null,
-            'voucher_id'       => null,
-            'account_id'       => null,
-            'dr_amount'        => 0,
-            'cr_amount'        => 0,
-            'created_at'       => null,
-            'voucherno'        => null,
-            'voucher_date'     => $from,
-            'account_name'     => 'Opening Balance',
-            'account_type'     => null,
-            'running_balance'  => $openingBalance,
-        ];
-
-        $ledger->prepend($openingRow);
+        $openingDate = $from ?: ($ledger->first()->voucher_date ?? date('Y-m-d'));
+        $ledger->prepend($this->makeOpeningBalanceRow('Opening Balance', $openingDate, $openingBalance));
 
         return response()->json([
             'employee'        => $employee,
-            'opening_balance' => $openingBalance,
+            'opening_balance' => round($openingBalance, 2),
             'records'         => $ledger
         ]);
     }

@@ -1,5 +1,5 @@
 <template>
-  <index-page :defaultTable="false" :show_status="false">
+  <index-page :defaultTable="false" :show_status="false" :searchBlock="false" :button="false" :defaultAdvanceFilter="true">
     <template v-slot:search-field>
       <v-select-container title="Select Client" field="search_data.client_id" col="4">
         <v-select
@@ -9,7 +9,7 @@
           :options="clients"
           :placeholder="$t('-- Select Client --')"
           :closeOnSelect="true"
-          @input="search"
+          @update:modelValue="search"
         ></v-select>
       </v-select-container>
 
@@ -72,8 +72,8 @@
                     <h4 class="fw-bold mb-0 text-white">
                       {{ datas.client.name || datas.client.org_name }}
                     </h4>
-                    <span v-if="datas.client.code" class="badge bg-white bg-opacity-25 text-white font-monospace border border-white border-opacity-25 px-2 py-1">
-                      #{{ datas.client.code }}
+                    <span v-if="datas.client.clientid || datas.client.code" class="badge bg-white bg-opacity-25 text-white font-monospace border border-white border-opacity-25 px-2 py-1">
+                      #{{ datas.client.clientid || datas.client.code }}
                     </span>
                   </div>
                   <div class="d-flex align-items-center gap-3 mt-2 text-white-50 small flex-wrap font-monospace">
@@ -223,6 +223,9 @@
                       <span class="font-monospace text-dark" :class="{ 'fw-bold text-primary': !record.id }">
                         {{ record.account_name }}
                       </span>
+                      <div v-if="record.line_narration || record.narration" class="text-muted small" style="font-size: 11px;">
+                        {{ record.line_narration || record.narration }}
+                      </div>
                     </td>
                     <td class="text-end font-monospace" :class="Number(record.dr_amount) > 0 ? 'text-danger fw-semibold' : 'text-muted'">
                       {{ Number(record.dr_amount) > 0 ? $filter.formatBDT(record.dr_amount) : '—' }}
@@ -266,7 +269,7 @@
             <div class="row g-3 mb-4 font-monospace small">
               <div class="col-7">
                 <div><strong>{{ $t('Client Name') }}:</strong> {{ datas.client.name || datas.client.org_name }}</div>
-                <div v-if="datas.client.code"><strong>{{ $t('Client Code') }}:</strong> {{ datas.client.code }}</div>
+                <div v-if="datas.client.clientid || datas.client.code"><strong>{{ $t('Client Code') }}:</strong> {{ datas.client.clientid || datas.client.code }}</div>
                 <div><strong>{{ $t('Contact Mobile') }}:</strong> {{ datas.client.mobile }}</div>
                 <div v-if="datas.client.address"><strong>{{ $t('Address') }}:</strong> {{ datas.client.address }}</div>
               </div>
@@ -294,7 +297,12 @@
                 <tr v-for="(record, idx) in datas.records" :key="idx">
                   <td>{{ $filter.enFormat(record.voucher_date) }}</td>
                   <td>{{ record.voucherno || '—' }}</td>
-                  <td>{{ record.account_name }}</td>
+                  <td>
+                    <div>{{ record.account_name }}</div>
+                    <div v-if="record.line_narration || record.narration" class="text-muted" style="font-size: 10px;">
+                      {{ record.line_narration || record.narration }}
+                    </div>
+                  </td>
                   <td class="text-end">{{ Number(record.dr_amount) > 0 ? $filter.formatBDT(record.dr_amount) : '—' }}</td>
                   <td class="text-end">{{ Number(record.cr_amount) > 0 ? $filter.formatBDT(record.cr_amount) : '—' }}</td>
                   <td class="text-end fw-bold">{{ $filter.formatBDT(record.running_balance) }}</td>
@@ -390,6 +398,12 @@ export default {
           moment(this.search_data.to_date).format("D MMM, YYYY")
         );
       }
+      if (this.search_data.from_date) {
+        return this.$t("From") + " " + moment(this.search_data.from_date).format("D MMM, YYYY");
+      }
+      if (this.search_data.to_date) {
+        return this.$t("Up to") + " " + moment(this.search_data.to_date).format("D MMM, YYYY");
+      }
       return this.$t("All Available Dates");
     },
 
@@ -417,7 +431,12 @@ export default {
 
   methods: {
     search() {
-      if (!this.search_data.client_id) return;
+      if (!this.search_data.client_id) {
+        this.datas = { client: null, opening_balance: 0, records: [] };
+        this.$root.tableSpinner = false;
+        this.$root.spinner = false;
+        return;
+      }
       this.getClientLedger();
     },
 
@@ -440,7 +459,11 @@ export default {
     },
 
     getClientLedger() {
-      if (!this.search_data.client_id) return;
+      if (!this.search_data.client_id) {
+        this.$root.tableSpinner = false;
+        this.$root.spinner = false;
+        return;
+      }
       this.$root.tableSpinner = true;
       axios
         .get("report/clientledger/", { params: this.search_data })
@@ -455,10 +478,6 @@ export default {
           this.$root.spinner = false;
         });
     },
-
-    print(divId, model) {
-      this.$htmlToPaper(divId);
-    }
   },
 
   created() {

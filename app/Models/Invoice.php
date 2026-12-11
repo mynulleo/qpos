@@ -133,6 +133,11 @@ class Invoice extends BaseModel
             ->oldest('id');
     }
 
+    public function return_adjustments()
+    {
+        return $this->hasMany(SalesReturnAdjustment::class, 'invoice_id', 'id')->oldest('id');
+    }
+
     public function creator()
     {
         return $this->belongsTo(Admin::class, 'created_by', 'id');

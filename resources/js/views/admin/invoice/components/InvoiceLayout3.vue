@@ -136,6 +136,10 @@
                             <td style="font-weight: 900; color: #000000 !important; padding: 5px 5px; width: 52%; font-size: 12.5px; white-space: nowrap !important; background: transparent !important;" class="text-nowrap">{{ $t('Net Total Payable:') }}</td>
                             <td class="text-end font-monospace text-nowrap" style="font-weight: 900; color: #000000 !important; padding: 5px 5px; width: 48%; font-size: 13px; white-space: nowrap !important; background: transparent !important;">৳ {{ formatPrice(data.amount) }}</td>
                         </tr>
+                        <tr v-if="data.return_adjusted_amount > 0" style="background: transparent !important;">
+                            <td class="text-success fw-bold text-nowrap" style="padding: 3px 5px; width: 52%; white-space: nowrap !important; color: #16a34a !important;">{{ $t('Return Credit Adjusted:') }}</td>
+                            <td class="text-end font-monospace text-success fw-bold text-nowrap" style="padding: 3px 5px; width: 48%; white-space: nowrap !important; color: #16a34a !important;">- ৳ {{ formatPrice(data.return_adjusted_amount) }}</td>
+                        </tr>
                         <tr style="background: transparent !important;">
                             <td class="text-black fw-bold text-nowrap" style="padding: 3px 5px; width: 52%; white-space: nowrap !important; color: #000000 !important;">{{ $t('Paid Amount:') }}</td>
                             <td class="text-end font-monospace text-black fw-bold text-nowrap" style="padding: 3px 5px; width: 48%; white-space: nowrap !important;">৳ {{ formatPrice(data.paid_amount) }}</td>
@@ -370,10 +374,6 @@ export default {
                 return num.toString();
             }
             return parseFloat(num.toFixed(3)).toString();
-        },
-        formatPrice(val) {
-            const f = parseFloat(val);
-            return isNaN(f) ? '0.00' : f.toFixed(2);
         },
         bengaliNumberToWords(number) {
             const bangla0to99 = [

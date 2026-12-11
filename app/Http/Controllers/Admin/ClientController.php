@@ -211,16 +211,21 @@ class ClientController extends BaseController
         // Calculate aggregated metrics
         $totalPurchase = (float)$invoices->sum('amount');
         $totalPaid = (float)$invoices->sum('paid_amount');
-        $totalInvoiceDue = (float)$invoices->filter(function ($inv) {
-            return $inv->amount > $inv->paid_amount;
-        })->sum(function ($inv) {
-            return $inv->amount - $inv->paid_amount;
+        $totalReturnAdjusted = (float)$invoices->sum(function ($inv) {
+            return (float)($inv->return_adjusted_amount ?? 0);
+        });
+        $totalInvoiceDue = (float)$invoices->sum(function ($inv) {
+            $settled = (float)$inv->paid_amount + (float)($inv->return_adjusted_amount ?? 0);
+            return max(0, (float)$inv->amount - $settled);
         });
         $previousDue = (float)($client->previous_due ?? 0);
         $totalDue = $totalInvoiceDue + $previousDue;
 
         $totalReturnsCount = $salesReturns->count();
         $totalReturnAmount = (float)$salesReturns->sum('total_refund_amount');
+        $availableReturnCredit = (float)$salesReturns->where('is_settled', 0)->sum(function ($sr) {
+            return max(0, (float)($sr->remaining_credit ?? 0));
+        });
 
         $pointsBalance = (float)($client->points_balance ?? 0);
         $pointsCashValue = round($pointsBalance / $redeemRate, 2);
@@ -230,6 +235,7 @@ class ClientController extends BaseController
         $summary = [
             'total_purchase' => $totalPurchase,
             'total_paid' => $totalPaid,
+            'total_return_adjusted' => $totalReturnAdjusted,
             'total_due' => $totalDue,
             'invoice_due' => $totalInvoiceDue,
             'previous_due' => $previousDue,
@@ -241,6 +247,7 @@ class ClientController extends BaseController
             'total_payments_amount' => (float)$payments->sum('amount'),
             'total_returns' => $totalReturnsCount,
             'total_return_amount' => $totalReturnAmount,
+            'available_return_credit' => round($availableReturnCredit, 2),
             'points_balance' => $pointsBalance,
             'points_redeem_rate' => $redeemRate,
             'points_cash_value' => $pointsCashValue,
@@ -381,20 +388,18 @@ class ClientController extends BaseController
         return response()->json($data);
     }
 
-    public function getClientByID($id)
+    public function getClientByID($id = null)
     {
-        $client = null;
-        if ($id) {
-            $client = Client::with(
-                [
-                    'area:id,area_name'
-                ]
-            )->where('id', $id)->first();
-            if ($client) {
-                $client = $client->toArray();
-            }
+        if (!is_numeric($id) || (int) $id <= 0) {
+            return response()->json(null);
         }
 
-        return $client;
+        $client = Client::with(
+            [
+                'area:id,area_name'
+            ]
+        )->where('id', (int) $id)->first();
+
+        return $client ? $client->toArray() : response()->json(null);
     }
 }

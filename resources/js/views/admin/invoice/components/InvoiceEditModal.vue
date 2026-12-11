@@ -38,11 +38,11 @@
               <div class="card-body p-3">
                 <div class="row g-3 align-items-center">
                   <!-- Customer Selector -->
-                  <div class="col-md-5 col-sm-12">
+                  <div class="col-md-4 col-sm-12">
                     <label class="form-label small fw-bold text-dark mb-1">
                       <i class="fas fa-user text-primary me-1"></i>{{ $t('Customer / Client') }}
                     </label>
-                    <select class="form-select form-select-sm" v-model="form.client_id">
+                    <select class="form-select form-select-sm" v-model="form.client_id" @change="onClientSelectChange">
                       <option value="">{{ $t('Walk-in Customer (ডিফল্ট সাধারণ ক্রেতা)') }}</option>
                       <option v-for="c in effectiveClients" :key="c.id" :value="c.id">
                         {{ c.name }} {{ c.mobile ? '(' + c.mobile + ')' : '' }} {{ c.org_name ? '- ' + c.org_name : '' }}
@@ -51,15 +51,45 @@
                   </div>
 
                   <!-- Invoice Date -->
-                  <div class="col-md-4 col-sm-6">
+                  <div class="col-md-3 col-sm-6">
                     <label class="form-label small fw-bold text-dark mb-1">
                       <i class="far fa-calendar-alt text-primary me-1"></i>{{ $t('Invoice Date') }}
                     </label>
                     <input type="date" class="form-control form-control-sm" v-model="form.invoice_date">
                   </div>
 
+                  <!-- Pricing Mode -->
+                  <div class="col-md-3 col-sm-6">
+                    <label class="form-label small fw-bold text-dark mb-1">
+                      <i class="fas fa-tags text-primary me-1"></i>{{ $t('Pricing Mode') }}
+                    </label>
+                    <div v-if="saleNature === 'both'" class="btn-group btn-group-sm w-100 shadow-sm" role="group">
+                      <button
+                        type="button"
+                        class="btn btn-sm fw-bold"
+                        :class="effectivePriceType === 'retail' ? 'btn-primary text-white' : 'btn-outline-secondary'"
+                        @click="setPriceType('retail')"
+                      >
+                        <i class="fas fa-user-tag me-1"></i>{{ $t('Retail') }}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm fw-bold"
+                        :class="effectivePriceType === 'wholesale' ? 'btn-warning text-dark' : 'btn-outline-secondary'"
+                        @click="setPriceType('wholesale')"
+                      >
+                        <i class="fas fa-boxes me-1"></i>{{ $t('Wholesale') }}
+                      </button>
+                    </div>
+                    <div v-else class="form-control form-control-sm bg-light text-center fw-bold">
+                      <span class="badge" :class="saleNature === 'wholesale' ? 'bg-success' : 'bg-primary'">
+                        {{ saleNature === 'wholesale' ? $t('Wholesale Only') : $t('Retail Only') }}
+                      </span>
+                    </div>
+                  </div>
+
                   <!-- Creator / Cashier Display -->
-                  <div class="col-md-3 col-sm-6 text-md-end">
+                  <div class="col-md-2 col-sm-6 text-md-end">
                     <label class="form-label small fw-bold text-muted mb-1 d-block">{{ $t('Issued By') }}</label>
                     <span class="badge bg-secondary font-monospace py-1 px-2">
                       <i class="fas fa-user-tie me-1"></i>{{ form.creator?.name || 'Cashier' }}
@@ -433,6 +463,7 @@ export default {
     return {
       loading: false,
       saving: false,
+      priceType: 'retail',
       form: {
         id: null,
         invoice_no: '',
@@ -459,6 +490,14 @@ export default {
     };
   },
   computed: {
+    saleNature() {
+      return (this.$root.site?.sale_nature || 'both').toLowerCase();
+    },
+    effectivePriceType() {
+      if (this.saleNature === 'retail') return 'retail';
+      if (this.saleNature === 'wholesale') return 'wholesale';
+      return this.priceType === 'wholesale' ? 'wholesale' : 'retail';
+    },
     effectiveClients() {
       return this.clients && this.clients.length > 0 ? this.clients : this.internalClients;
     },
@@ -490,10 +529,6 @@ export default {
     },
   },
   methods: {
-    formatPrice(val) {
-      const f = parseFloat(val);
-      return isNaN(f) ? '0.00' : f.toFixed(2);
-    },
     getStockBadgeClass(stock) {
       const s = parseFloat(stock);
       if (isNaN(s) || s <= 0) return 'bg-danger';
@@ -552,6 +587,9 @@ export default {
             qty: parseFloat(d.qty) || 1,
             amount: parseFloat(d.amount) || 0,
             total_amount: parseFloat(d.total_amount) || 0,
+            retail_price: parseFloat(d.retail_price) || parseFloat(d.amount) || 0,
+            wholesale_price: parseFloat(d.wholesale_price) || parseFloat(d.amount) || 0,
+            item_prices: d.item_prices || [],
           }));
 
           // Read terms notes
@@ -578,6 +616,12 @@ export default {
             due_amount: parseFloat(data.due_amount) || 0,
             terms_note: termsNote,
           };
+
+          if (this.saleNature === 'both') {
+            this.priceType = (data.client?.customer_type || '').toLowerCase() === 'wholesale' ? 'wholesale' : 'retail';
+          } else {
+            this.priceType = this.saleNature;
+          }
 
           this.recalculateTotals();
         })
@@ -676,16 +720,52 @@ export default {
           this.searchResults = [];
         });
     },
+    onClientSelectChange() {
+      if (this.saleNature !== 'both') return;
+      const selected = this.effectiveClients.find((c) => c.id == this.form.client_id);
+      if (selected && selected.customer_type) {
+        this.setPriceType(selected.customer_type.toLowerCase() === 'wholesale' ? 'wholesale' : 'retail');
+      }
+    },
+    setPriceType(type) {
+      if (this.saleNature !== 'both' && type !== this.saleNature) return;
+      const target = type === 'wholesale' ? 'wholesale' : 'retail';
+      this.priceType = target;
+      let changed = 0;
+      this.form.items.forEach((it) => {
+        const nextPrice = this.getVariantPrice(it, it.color_id, it.size_id);
+        if (nextPrice > 0) {
+          it.amount = nextPrice;
+          changed++;
+        }
+      });
+      this.recalculateTotals();
+      if (changed > 0) {
+        this.$toast(target === 'wholesale' ? 'Wholesale price applied to items' : 'Retail price applied to items', 'info');
+      }
+    },
     getItemPrice(item) {
       if (!item) return 0;
-      const candidates = [
-        item.retail_price,
-        item.sale_price,
-        item.selling_price,
-        item.price,
-        item.wholesale_price,
-        item.opening_rate
-      ];
+      const isWholesale = this.effectivePriceType === 'wholesale';
+      const candidates = isWholesale
+        ? [
+            item.wholesale_price,
+            item.whole_sale_price,
+            item.retail_price,
+            item.sale_price,
+            item.selling_price,
+            item.price,
+            item.opening_rate
+          ]
+        : [
+            item.retail_price,
+            item.sale_price,
+            item.selling_price,
+            item.price,
+            item.wholesale_price,
+            item.whole_sale_price,
+            item.opening_rate
+          ];
       for (const c of candidates) {
         const val = parseFloat(c);
         if (!isNaN(val) && val > 0) return val;
@@ -693,7 +773,9 @@ export default {
       const itemPrices = item.item_prices || item.itemPrices || [];
       if (itemPrices.length > 0) {
         for (const ip of itemPrices) {
-          const val = parseFloat(ip.retail_price || ip.selling_price || ip.price || ip.wholesale_price);
+          const val = isWholesale
+            ? parseFloat(ip.wholesale_price || ip.whole_sale_price || ip.retail_price || ip.selling_price || ip.price)
+            : parseFloat(ip.retail_price || ip.selling_price || ip.price || ip.wholesale_price || ip.whole_sale_price);
           if (!isNaN(val) && val > 0) return val;
         }
       }
@@ -734,7 +816,7 @@ export default {
       if (variants.length === 0 && itemPrices.length > 0) {
         for (const ip of itemPrices) {
           if (ip.color_id || ip.size_id) {
-            const price = parseFloat(ip.retail_price || ip.selling_price || ip.price || ip.wholesale_price) || this.getItemPrice(product);
+            const price = this.getVariantPrice(product, ip.color_id, ip.size_id);
             variants.push({
               color_id: ip.color_id,
               color_title: ip.color ? ip.color.title : null,
@@ -772,6 +854,7 @@ export default {
     },
     getVariantPrice(product, colorId, sizeId) {
       const itemPrices = product.item_prices || product.itemPrices || [];
+      const isWholesale = this.effectivePriceType === 'wholesale';
       if (itemPrices.length > 0) {
         const found = itemPrices.find(
           (ip) =>
@@ -779,7 +862,9 @@ export default {
             (ip.size_id == sizeId || (!sizeId && !ip.size_id))
         );
         if (found) {
-          const val = parseFloat(found.retail_price || found.selling_price || found.price || found.wholesale_price);
+          const val = isWholesale
+            ? parseFloat(found.wholesale_price || found.whole_sale_price || found.retail_price || found.selling_price || found.price)
+            : parseFloat(found.retail_price || found.selling_price || found.price || found.wholesale_price || found.whole_sale_price);
           if (!isNaN(val) && val > 0) return val;
         }
       }
@@ -825,6 +910,9 @@ export default {
           qty: 1,
           amount: parseFloat(price) || 0,
           total_amount: parseFloat(price) || 0,
+          retail_price: parseFloat(product.retail_price || product.selling_price || price) || 0,
+          wholesale_price: parseFloat(product.wholesale_price || product.whole_sale_price || product.retail_price || price) || 0,
+          item_prices: product.item_prices || product.itemPrices || [],
         });
       }
 

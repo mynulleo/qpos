@@ -35,7 +35,7 @@
                             <div class="label">Amount:</div>
                             <div class="value-container">
                                 <span class="value-text text-success">
-                                    ৳ {{ paymentTotalAmount.toFixed(2) }}
+                                    ৳ {{ formatPrice(paymentTotalAmount) }}
                                 </span>
                                 <div class="underline"></div>
                             </div>

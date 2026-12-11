@@ -837,7 +837,7 @@
                       <span>{{ $t('Pricing Mode') }}</span>
                       <small class="text-primary fw-bold text-uppercase">{{ invoiceForm.price_type === 'wholesale' ? $t('Wholesale (পাইকারি)') : $t('Retail (খুচরা)') }}</small>
                     </label>
-                    <div class="btn-group w-100 shadow-sm" role="group">
+                    <div v-if="saleNature === 'both'" class="btn-group w-100 shadow-sm" role="group">
                       <button
                         type="button"
                         class="btn btn-sm fw-bold d-inline-flex align-items-center justify-content-center gap-1.5 py-1.5"
@@ -856,6 +856,15 @@
                         <i class="fas fa-boxes-packing"></i>
                         <span>{{ $t('Wholesale') }}</span>
                       </button>
+                    </div>
+                    <div v-else class="p-1.5 px-2.5 rounded border bg-light text-center">
+                      <span
+                        class="badge font-monospace px-2.5 py-1"
+                        :class="saleNature === 'wholesale' ? 'bg-success text-white' : 'bg-primary text-white'"
+                      >
+                        <i class="fas me-1" :class="saleNature === 'wholesale' ? 'fa-warehouse' : 'fa-shopping-bag'"></i>
+                        {{ saleNature === 'wholesale' ? $t('Wholesale Only') : $t('Retail Only') }}
+                      </span>
                     </div>
                   </div>
 
@@ -978,6 +987,7 @@
                         <!-- Helper quick toggle tags under rate input -->
                         <div class="d-flex align-items-center justify-content-center gap-1 mt-1.5" style="font-size: 11px;">
                           <button
+                            v-if="saleNature !== 'wholesale'"
                             type="button"
                             class="badge border text-decoration-none py-1 px-1.5"
                             :class="Number(item.rate) === Number(item.retail_price) ? 'bg-primary text-white border-primary shadow-sm' : 'bg-light text-muted border-secondary-subtle'"
@@ -987,6 +997,7 @@
                             Retail: ৳{{ Number(item.retail_price || 0).toLocaleString() }}
                           </button>
                           <button
+                            v-if="saleNature !== 'retail'"
                             type="button"
                             class="badge border text-decoration-none py-1 px-1.5"
                             :class="Number(item.rate) === Number(item.wholesale_price) ? 'bg-warning text-dark border-warning shadow-sm' : 'bg-light text-muted border-secondary-subtle'"
@@ -1345,6 +1356,10 @@ export default {
   },
 
   computed: {
+    saleNature() {
+      return (this.$root.site?.sale_nature || "both").toLowerCase();
+    },
+
     isLocked() {
       return Boolean(this.data.is_invoiced || this.data.invoice_id);
     },
@@ -1594,9 +1609,11 @@ export default {
         return;
       }
 
-      // Determine default pricing mode based on client's customer_type
+      // Determine default pricing mode based on site sale_nature and client's customer_type
       const clientCustomerType = (this.data.client?.customer_type || "").toLowerCase();
-      const initialPriceType = clientCustomerType === "wholesale" ? "wholesale" : "retail";
+      const initialPriceType = this.saleNature === "retail"
+        ? "retail"
+        : (this.saleNature === "wholesale" ? "wholesale" : (clientCustomerType === "wholesale" ? "wholesale" : "retail"));
 
       this.invoiceForm.invoice_date = this.$filter ? this.$filter.today() : "";
       this.invoiceForm.price_type = initialPriceType;
@@ -1650,6 +1667,7 @@ export default {
     },
 
     setPriceType(type) {
+      if (this.saleNature !== "both" && type !== this.saleNature) return;
       this.invoiceForm.price_type = type;
       if (!this.invoiceForm.items) return;
       this.invoiceForm.items.forEach((item) => {
