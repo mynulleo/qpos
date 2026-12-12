@@ -49,6 +49,7 @@
                                     </template>
                                     <template v-else>
                                         <option value="supplier">{{ $t("Supplier") }}</option>
+                                        <option value="client">{{ $t("Client (Return Credit Refund)") }}</option>
                                         <option value="employee">{{ $t("Employee (Loan / Salary)") }}</option>
                                         <option value="agent">{{ $t("Agent (Commission)") }}</option>
                                         <option value="office_expense">{{ $t("Office Expense") }}</option>
@@ -88,8 +89,14 @@
                         </template>
 
                         <template v-else>
+                            <!-- Client Return Refund -->
+                            <Select v-if="entity_type == 'client'" title='Select Client' v-model='data.client_id' field='data.client_id'
+                                label='name' :reduce='(obj) => obj.id' :options='clients' @change="onClientChange"
+                                placeholder='-- Search / Select Client --' :disabled="isEdit" :closeOnSelect='true' col="3"
+                                :required='!isEdit' />
+
                             <!-- Supplier -->
-                            <Select v-if="entity_type == 'supplier'" title='Select Supplier' v-model='data.supplier_id' field='data.supplier_id' label='org_name'
+                            <Select v-else-if="entity_type == 'supplier'" title='Select Supplier' v-model='data.supplier_id' field='data.supplier_id' label='org_name'
                                 :reduce='(obj) => obj.id' @change="onSupplierChange"
                                 :options='$root.global.suppliers' placeholder='-- Search / Select Supplier --' :disabled="isEdit"
                                 :closeOnSelect='true' col="3" :required='!isEdit' />
@@ -202,6 +209,50 @@
                                         </td>
                                     </tr>
                                 </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- CARD 2B: Available Sales Return Credits (Only in Receive -> Client mode when credits exist) -->
+                <div class="card payment_section_card shadow-sm border-0 border-start border-4 border-success" v-if="!isEdit && data.payment_type === 'Receive' && entity_type === 'client' && clientReturnCredits.length > 0">
+                    <div class="d-flex align-items-center justify-content-between mb-2">
+                        <div class="card_capsule_badge bg-success text-white">
+                            <i class="fas fa-exchange-alt me-1"></i>
+                            {{ $t("Available Sales Return Credits") }} ({{ clientReturnCredits.length }})
+                        </div>
+                        <small class="text-success fw-semibold">
+                            {{ $t("Applied Credit:") }} <strong class="font-monospace">৳ {{ this.$filter.formatBDT(totalReturnCreditApplied) }}</strong>
+                        </small>
+                    </div>
+                    <div class="table-responsive custom_table_wrap" style="max-height: 220px; overflow-y: auto;">
+                        <table class="table table-sm table-hover align-middle mb-0 custom_payment_table">
+                            <thead>
+                                <tr>
+                                    <th class="text-center" style="width: 44px;">#</th>
+                                    <th>{{ $t("Return Slip / Ref") }}</th>
+                                    <th class="text-end">{{ $t("Remaining Credit") }}</th>
+                                    <th class="text-end" style="width: 140px;">{{ $t("Apply Amount") }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(rc, rIdx) in clientReturnCredits" :key="'rc_' + rc.id" :class="{'table-success bg-opacity-10': rc.checked}">
+                                    <td class="text-center">
+                                        <input type="checkbox" class="form-check-input" v-model="rc.checked" @change="toggleReturnCredit(rc)" />
+                                    </td>
+                                    <td>
+                                        <span class="badge bg-success text-white me-1">SalesReturn</span>
+                                        <span class="small fw-semibold font-monospace">{{ rc.reference_info }}</span>
+                                    </td>
+                                    <td class="text-end font-monospace fw-bold text-success">{{ this.$filter.formatBDT(rc.remaining_credit) }}</td>
+                                    <td>
+                                        <input type="number" step="0.01" min="0" :max="rc.remaining_credit"
+                                            class="form-control form-control-sm text-end font-monospace"
+                                            v-model.number="rc.apply_amount"
+                                            :disabled="!rc.checked"
+                                            @input="onReturnCreditAmountInput(rc)" />
+                                    </td>
+                                </tr>
                             </tbody>
                         </table>
                     </div>
@@ -345,6 +396,11 @@
                         <div class="summary_value_due fw-bold font-monospace">৳ {{ this.$filter.money(totals.total_due) }}</div>
                     </div>
 
+                    <div v-if="totalReturnCreditApplied > 0" class="mb-3 p-2 px-3 rounded-3 border border-success bg-success bg-opacity-10 d-flex justify-content-between align-items-center">
+                        <div class="small fw-bold text-success text-uppercase">{{ $t("RETURN CREDIT APPLIED:") }}</div>
+                        <div class="fw-bold font-monospace text-success">- ৳ {{ this.$filter.money(totalReturnCreditApplied) }}</div>
+                    </div>
+
                     <!-- Net Collected Amount Box (Navy) -->
                     <div class="summary_box_net mb-3 p-3 rounded-3 text-center">
                         <div class="summary_label_net text-uppercase fw-bold mb-1">
@@ -395,6 +451,7 @@ export default {
                 discount: 0,
                 amount: 0,
                 payment_details: [],
+                return_adjustments: [],
                 bank_id: null,
                 account_name: '',
                 accountno: '',
@@ -419,6 +476,7 @@ export default {
                 info: ''
             },
             invoices: [],   // pending due invoices
+            clientReturnCredits: [], // unsettled sales return credits for selected client
             selectedInvoices: [],
             totals: {
                 total_receive: 0,
@@ -452,6 +510,11 @@ export default {
         }
     },
     computed: {
+        totalReturnCreditApplied() {
+            return (this.clientReturnCredits || []).reduce((sum, rc) => {
+                return rc.checked ? sum + (Number(rc.apply_amount) || 0) : sum;
+            }, 0);
+        },
         isEdit() {
             return Boolean(this.$route.params.id || this.data?.id);
         },
@@ -477,13 +540,7 @@ export default {
             }
         },
 
-        resetSelectionData() {
-            if (this.isEdit) return;
-            this.data.client_id = null;
-            this.data.supplier_id = null;
-            this.data.employee_id = null;
-            this.data.agent_id = null;
-            this.data.office_expense = false;
+        resetPartyDetails() {
             this.payto = {
                 name: '',
                 mobile: '',
@@ -495,11 +552,45 @@ export default {
                 info: ''
             };
             this.invoices = [];
+            this.clientReturnCredits = [];
             this.selectedInvoices = [];
             this.data.discount = 0;
             this.data.amount = 0;
             this.data.payment_details = [];
+            this.data.return_adjustments = [];
             this.calculateTotals();
+        },
+
+        resolveEntityId(val, fallback) {
+            const candidate = (typeof val === 'number' || typeof val === 'string') ? val : fallback;
+            const num = Number(candidate);
+            return Number.isFinite(num) && num > 0 ? num : null;
+        },
+
+        mapDueInvoices(rows) {
+            if (!Array.isArray(rows)) return [];
+            return rows.map(inv => ({
+                checked: false,
+                reference_type: inv.reference_type,
+                reference_id: inv.reference_id,
+                account_id: inv.account_id,
+                reference_info: inv.reference_info,
+                amount: inv.amount,
+                paid_amount: inv.paid_amount,
+                due_amount: inv.due_amount,
+                adjust_amount: 0,
+                is_closed: false
+            }));
+        },
+
+        resetSelectionData() {
+            if (this.isEdit) return;
+            this.data.client_id = null;
+            this.data.supplier_id = null;
+            this.data.employee_id = null;
+            this.data.agent_id = null;
+            this.data.office_expense = false;
+            this.resetPartyDetails();
             if (this.validation) {
                 this.validation.reset();
             }
@@ -512,60 +603,82 @@ export default {
 
         onClientChange(client_id) {
             if (this.isEdit) return;
+            const id = this.resolveEntityId(client_id, this.data.client_id);
             this.data.agent_id = null;
             this.data.supplier_id = null;
             this.data.employee_id = null;
+            this.resetPartyDetails();
             if (this.validation) {
                 this.validation.reset();
             }
-            this.get_client_info(client_id);
-            this.get_client_due_invoices(client_id);
+            if (!id) return;
+            this.get_client_info(id);
+            if (this.data.payment_type === 'Pay') {
+                this.get_client_return_credits(id, true);
+            } else {
+                this.get_client_due_invoices(id);
+                this.get_client_return_credits(id, false);
+            }
         },
 
         onSupplierChange(supplier_id) {
             if (this.isEdit) return;
+            const id = this.resolveEntityId(supplier_id, this.data.supplier_id);
             this.data.agent_id = null;
             this.data.client_id = null;
             this.data.employee_id = null;
+            this.resetPartyDetails();
             if (this.validation) {
                 this.validation.reset();
             }
-            this.get_supplier_info(supplier_id);
-            this.get_purchase_invoices(supplier_id);
+            if (!id) return;
+            this.get_supplier_info(id);
+            this.get_purchase_invoices(id);
         },
 
         onEmployeeChange(empid) {
             if (this.isEdit) return;
+            const id = this.resolveEntityId(empid, this.data.employee_id);
             this.data.agent_id = null;
             this.data.client_id = null;
             this.data.supplier_id = null;
+            this.resetPartyDetails();
             if (this.validation) {
                 this.validation.reset();
             }
-            this.get_emp_info(empid);
+            if (!id) return;
+            this.get_emp_info(id);
             if (this.data.payment_type == 'Receive') {
-                this.get_employee_loan_installment(empid);
+                this.get_employee_loan_installment(id);
             }
             if (this.data.payment_type == 'Pay') {
-                this.get_employee_payable(empid);
+                this.get_employee_payable(id);
             }
         },
 
         onAgentChange(agent_id) {
             if (this.isEdit) return;
+            const id = this.resolveEntityId(agent_id, this.data.agent_id);
             this.data.client_id = null;
             this.data.supplier_id = null;
             this.data.employee_id = null;
+            this.resetPartyDetails();
             if (this.validation) {
                 this.validation.reset();
             }
-            this.get_agent_info(agent_id);
-            this.get_agent_payable_commissions(agent_id);
+            if (!id) return;
+            this.get_agent_info(id);
+            this.get_agent_payable_commissions(id);
         },
 
         get_agent_info(agent_id) {
             axios.get(`/getagentinfo/${agent_id}`).then(res => {
+                if (Number(this.data.agent_id) !== Number(agent_id)) return;
                 const ref = res.data;
+                if (!ref || typeof ref !== 'object') {
+                    this.payto = {};
+                    return;
+                }
                 this.payto = {
                     name: ref.full_name,
                     mobile: ref.mobile,
@@ -584,25 +697,20 @@ export default {
 
         get_agent_payable_commissions(agent_id) {
             axios.get(`getagentpayabledatas/${agent_id}`).then(res => {
-                this.invoices = res.data.map(inv => ({
-                    checked: false,
-                    reference_type: inv.reference_type,
-                    reference_id: inv.reference_id,
-                    account_id: inv.account_id,
-                    reference_info: inv.reference_info,
-                    amount: inv.amount,
-                    paid_amount: inv.paid_amount,
-                    due_amount: inv.due_amount,
-                    adjust_amount: 0,
-                    is_closed: false
-                }));
+                if (Number(this.data.agent_id) !== Number(agent_id)) return;
+                this.invoices = this.mapDueInvoices(res.data);
                 this.calculateTotals();
             });
         },
 
         get_emp_info(empid) {
             axios.get(`/employeeinfo/${empid}`).then(res => {
+                if (Number(this.data.employee_id) !== Number(empid)) return;
                 const ref = res.data;
+                if (!ref || typeof ref !== 'object') {
+                    this.payto = {};
+                    return;
+                }
                 this.payto = {
                     name: ref.full_name,
                     mobile: ref.mobile,
@@ -622,7 +730,12 @@ export default {
 
         get_supplier_info(id) {
             axios.get(`/getsupplierbyid/${id}`).then(res => {
+                if (Number(this.data.supplier_id) !== Number(id)) return;
                 const ref = res.data;
+                if (!ref || typeof ref !== 'object') {
+                    this.payto = {};
+                    return;
+                }
                 this.payto = {
                     name: (ref.supid ? ref.supid + ' - ' : '') + ref.org_name,
                     mobile: ref.mobile,
@@ -642,7 +755,12 @@ export default {
 
         get_client_info(id) {
             axios.get(`/getclientbyid/${id}`).then(res => {
+                if (Number(this.data.client_id) !== Number(id)) return;
                 const ref = res.data;
+                if (!ref || typeof ref !== 'object') {
+                    this.payto = {};
+                    return;
+                }
                 this.payto = {
                     name: (ref.clientid ? ref.clientid + ' - ' : '') + (ref.name || ref.org_name),
                     mobile: ref.mobile,
@@ -663,18 +781,7 @@ export default {
 
         get_ofice_expenses() {
             axios.get(`getofficeexpenses`).then(res => {
-                this.invoices = res.data.map(inv => ({
-                    checked: false,
-                    reference_type: inv.reference_type,
-                    reference_id: inv.reference_id,
-                    account_id: inv.account_id,
-                    reference_info: inv.reference_info,
-                    amount: inv.amount,
-                    paid_amount: inv.paid_amount,
-                    due_amount: inv.due_amount,
-                    adjust_amount: 0,
-                    is_closed: false
-                }));
+                this.invoices = this.mapDueInvoices(res.data);
                 this.payto = {
                     name: 'Office Expenses',
                     mobile: '',
@@ -687,72 +794,75 @@ export default {
 
         get_client_due_invoices(id) {
             axios.get(`getclientdueinvoices/${id}`).then(res => {
-                this.invoices = res.data.map(inv => ({
-                    checked: false,
-                    reference_type: inv.reference_type,
-                    reference_id: inv.reference_id,
-                    account_id: inv.account_id,
-                    reference_info: inv.reference_info,
-                    amount: inv.amount,
-                    paid_amount: inv.paid_amount,
-                    due_amount: inv.due_amount,
-                    adjust_amount: 0,
-                    is_closed: false
-                }));
+                if (Number(this.data.client_id) !== Number(id)) return;
+                this.invoices = this.mapDueInvoices(res.data);
                 this.calculateTotals();
             });
         },
 
+        get_client_return_credits(id, asPayableTable = false) {
+            axios.get(`getclientreturncredits/${id}`).then(res => {
+                if (Number(this.data.client_id) !== Number(id)) return;
+                const list = Array.isArray(res.data) ? res.data : [];
+                if (asPayableTable) {
+                    this.invoices = this.mapDueInvoices(list);
+                    this.clientReturnCredits = [];
+                    this.calculateTotals();
+                } else {
+                    this.clientReturnCredits = list.map(rc => ({
+                        id: rc.id,
+                        return_no: rc.return_no,
+                        invoice_id: rc.invoice_id,
+                        reference_info: rc.reference_info,
+                        remaining_credit: Number(rc.remaining_credit) || 0,
+                        apply_amount: Number(rc.remaining_credit) || 0,
+                        checked: false,
+                    }));
+                }
+            }).catch(() => {
+                this.clientReturnCredits = [];
+            });
+        },
+
+        toggleReturnCredit(rc) {
+            if (rc.checked) {
+                const remainingSelectedBill = Math.max(0, (Number(this.totals.total_receive) || 0) - (this.totalReturnCreditApplied - (Number(rc.apply_amount) || 0)));
+                const target = remainingSelectedBill > 0 ? Math.min(rc.remaining_credit, remainingSelectedBill) : rc.remaining_credit;
+                rc.apply_amount = Math.round(target * 100) / 100;
+            }
+            this.calculateTotals();
+        },
+
+        onReturnCreditAmountInput(rc) {
+            let val = Number(rc.apply_amount) || 0;
+            if (val < 0) val = 0;
+            if (val > rc.remaining_credit) {
+                val = rc.remaining_credit;
+            }
+            rc.apply_amount = Math.round(val * 100) / 100;
+            this.calculateTotals();
+        },
+
         get_purchase_invoices(supid) {
             axios.get(`getpurchaseinvoices/${supid}`).then(res => {
-                this.invoices = res.data.map(inv => ({
-                    checked: false,
-                    reference_type: inv.reference_type,
-                    reference_id: inv.reference_id,
-                    account_id: inv.account_id,
-                    reference_info: inv.reference_info,
-                    amount: inv.amount,
-                    paid_amount: inv.paid_amount,
-                    due_amount: inv.due_amount,
-                    adjust_amount: 0,
-                    is_closed: false
-                }));
+                if (Number(this.data.supplier_id) !== Number(supid)) return;
+                this.invoices = this.mapDueInvoices(res.data);
                 this.calculateTotals();
             });
         },
 
         get_employee_payable(empid) {
             axios.get(`getemppayabledatas/${empid}`).then(res => {
-                this.invoices = res.data.map(inv => ({
-                    checked: false,
-                    reference_type: inv.reference_type,
-                    reference_id: inv.reference_id,
-                    account_id: inv.account_id,
-                    reference_info: inv.reference_info,
-                    amount: inv.amount,
-                    paid_amount: inv.paid_amount,
-                    due_amount: inv.due_amount,
-                    adjust_amount: 0,
-                    is_closed: false
-                }));
+                if (Number(this.data.employee_id) !== Number(empid)) return;
+                this.invoices = this.mapDueInvoices(res.data);
                 this.calculateTotals();
             });
         },
 
         get_employee_loan_installment(empid) {
             axios.get(`getemploaninstallment/${empid}`).then(res => {
-                this.invoices = res.data.map(inv => ({
-                    checked: false,
-                    reference_type: inv.reference_type,
-                    reference_id: inv.reference_id,
-                    account_id: inv.account_id,
-                    reference_info: inv.reference_info,
-                    amount: inv.amount,
-                    paid_amount: inv.paid_amount,
-                    due_amount: inv.due_amount,
-                    adjust_amount: 0,
-                    is_closed: false
-                }));
+                if (Number(this.data.employee_id) !== Number(empid)) return;
+                this.invoices = this.mapDueInvoices(res.data);
                 this.calculateTotals();
             });
         },
@@ -854,13 +964,14 @@ export default {
                 }
             });
 
-            this.totals.total_due = total;
-            this.totals.total_receive = total_adjustment;
-            this.data.amount = total_adjustment - (this.data.discount || 0);
+            const returnApplied = Math.round((this.totalReturnCreditApplied || 0) * 100) / 100;
+            this.totals.total_due = Math.round(total * 100) / 100;
+            this.totals.total_receive = Math.round(total_adjustment * 100) / 100;
+            this.data.amount = Math.max(0, Math.round((total_adjustment - returnApplied - (Number(this.data.discount) || 0)) * 100) / 100);
         },
 
         reverseAdjustment() {
-            let distributable = Number(this.data.amount || 0);
+            let distributable = Math.round(Number(this.data.amount || 0) * 100) / 100;
 
             if (distributable <= 0) {
                 this.invoices.forEach(inv => {
@@ -884,12 +995,12 @@ export default {
             this.invoices.forEach(inv => {
                 if (distributable <= 0) return;
 
-                const due = Number(inv.due_amount) || 0;
+                const due = Math.round((Number(inv.due_amount) || 0) * 100) / 100;
                 if (due <= 0) return;
 
-                const applied = Math.min(due, distributable);
+                const applied = Math.round(Math.min(due, distributable) * 100) / 100;
                 inv.adjust_amount = applied;
-                distributable -= applied;
+                distributable = Math.round((distributable - applied) * 100) / 100;
             });
 
             // 3. set checked & is_closed
@@ -937,6 +1048,16 @@ export default {
         },
 
         submit: function (e) {
+            if (!this.isEdit && this.data.payment_type === 'Receive' && this.entity_type === 'client' && this.totalReturnCreditApplied > 0) {
+                if (this.totalReturnCreditApplied > (Number(this.totals.total_receive) || 0) + 0.01) {
+                    this.$toast('Applied return credit cannot exceed total selected invoice adjustment!', 'warning');
+                    return false;
+                }
+                if (!this.data.payment_method && Number(this.data.amount || 0) === 0) {
+                    this.data.payment_method = 'Cash';
+                }
+            }
+
             this.$validate().then((res) => {
                 const error = this.validation.countErrors();
 
@@ -953,10 +1074,66 @@ export default {
                     if (id) {
                         this.update(this.model, this.data, id);
                     } else {
+                        this._syncReturnCreditAllocationsForSubmit();
                         this.store(this.model, this.data);
                     }
                 }
             });
+        },
+
+        _syncReturnCreditAllocationsForSubmit() {
+            const checkedCredits = (this.clientReturnCredits || [])
+                .filter(rc => rc.checked && Number(rc.apply_amount) > 0)
+                .map(rc => ({
+                    sales_return_id: rc.id,
+                    remaining_to_allocate: Math.round(Number(rc.apply_amount) * 100) / 100,
+                }));
+
+            if (checkedCredits.length === 0) {
+                this.data.return_adjustments = [];
+                return;
+            }
+
+            const returnAdjustments = [];
+            const cashDetails = [];
+
+            this.invoices.forEach(inv => {
+                if (!inv.checked || Number(inv.adjust_amount) <= 0) return;
+
+                let invNeed = Math.round(Number(inv.adjust_amount) * 100) / 100;
+                let creditUsedOnInv = 0;
+
+                for (const pool of checkedCredits) {
+                    if (invNeed <= 0) break;
+                    if (pool.remaining_to_allocate <= 0) continue;
+
+                    const take = Math.round(Math.min(invNeed, pool.remaining_to_allocate) * 100) / 100;
+                    if (take > 0) {
+                        returnAdjustments.push({
+                            sales_return_id: pool.sales_return_id,
+                            invoice_id: inv.reference_id,
+                            amount: take,
+                        });
+                        pool.remaining_to_allocate = Math.round((pool.remaining_to_allocate - take) * 100) / 100;
+                        creditUsedOnInv = Math.round((creditUsedOnInv + take) * 100) / 100;
+                        invNeed = Math.round((invNeed - take) * 100) / 100;
+                    }
+                }
+
+                const cashOrDiscountPortion = Math.round((Number(inv.adjust_amount) - creditUsedOnInv) * 100) / 100;
+                if (cashOrDiscountPortion > 0) {
+                    cashDetails.push({
+                        reference_type: inv.reference_type,
+                        reference_id: inv.reference_id,
+                        account_id: inv.account_id,
+                        amount: cashOrDiscountPortion,
+                        is_closed: inv.is_closed,
+                    });
+                }
+            });
+
+            this.data.return_adjustments = returnAdjustments;
+            this.data.payment_details = cashDetails;
         },
 
         getClients() {
@@ -1071,7 +1248,7 @@ export default {
                 this.data.payment_type = 'Receive';
                 this.data.client_id = Number(this.$route.query.client_id);
                 this.$nextTick(() => {
-                    this.onClientChange();
+                    this.onClientChange(this.data.client_id);
                 });
             }
         }
@@ -1090,17 +1267,21 @@ export default {
             }
 
             return validator
-                .required('Amount is required')
                 .custom(function () {
                     const amount = parseFloat(value);
                     const totalDue = parseFloat(vm.totals?.total_due || 0);
                     const fund = parseFloat(vm.fund || 0);
+                    const returnApplied = parseFloat(vm.totalReturnCreditApplied || 0);
 
-                    if (isNaN(amount) || amount <= 0) {
+                    if ((value === null || value === '' || value === undefined) && returnApplied <= 0) {
+                        return 'Amount is required';
+                    }
+
+                    if (isNaN(amount) || amount < 0 || (amount === 0 && returnApplied <= 0)) {
                         return 'Amount must be greater than 0';
                     }
 
-                    if (totalDue > 0 && amount > totalDue) {
+                    if (totalDue > 0 && (amount + returnApplied) > (totalDue + 0.01)) {
                         return 'Amount cannot be greater than total selected amount';
                     }
 
@@ -1125,7 +1306,7 @@ export default {
         'data.client_id': function (value = null) {
             var vm = this;
             const validator = Validator.value(value);
-            if (!vm.isEdit && vm.data?.payment_type === 'Receive' && vm.entity_type === 'client') {
+            if (!vm.isEdit && vm.entity_type === 'client') {
                 return validator.required('Client is required');
             }
             return validator;

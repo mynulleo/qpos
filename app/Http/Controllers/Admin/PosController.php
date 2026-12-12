@@ -20,6 +20,7 @@ use App\Models\ClientPointTransaction;
 use App\Models\Wastage;
 use App\Models\WastageDetail;
 use App\Models\SalesReturn;
+use App\Models\SalesReturnAdjustment;
 use App\Models\SalesReturnDetail;
 use App\Models\PurchaseDetail;
 use App\Models\GrnDetail;
@@ -90,11 +91,20 @@ class PosController extends BaseController
 
     private function attachClientExtras($client)
     {
-        // Calculate current balance/due
-        $totalInvoiced = Invoice::where('client_id', $client->id)->where('status', 'active')->sum('amount');
-        $totalPaid = Payment::where('client_id', $client->id)->where('status', 'active')->sum('amount');
-        $currentDue = floatval($client->previous_due ?? 0) + ($totalInvoiced - $totalPaid);
-        $client->current_due = max(0, $currentDue);
+        // Calculate current balance/due accurately (open invoice dues net of paid + return adjustments + previous_due)
+        $invoiceDue = Invoice::where('client_id', $client->id)
+            ->where('status', 'active')
+            ->get(['amount', 'paid_amount', 'return_adjusted_amount'])
+            ->sum(function ($inv) {
+                return max(0, (float) $inv->amount - (float) $inv->paid_amount - (float) ($inv->return_adjusted_amount ?? 0));
+            });
+        $currentDue = floatval($client->previous_due ?? 0) + $invoiceDue;
+        $client->current_due = max(0, round($currentDue, 2));
+
+        // Unsettled Sales Return Credits
+        $unsettledReturns = $this->clientUnsettledReturnCredits($client->id);
+        $client->unsettled_returns = $unsettledReturns;
+        $client->available_return_credit = round(array_sum(array_column($unsettledReturns, 'remaining_credit')), 2);
 
         // Coupon / Loyalty Points
         $siteSetting = SiteSetting::first();
@@ -670,10 +680,7 @@ class PosController extends BaseController
                 }
             }
 
-            $paidAmount = floatval($request->input('paid_amount', 0));
-            if ($isWalkIn && $paidAmount <= 0) {
-                return response()->json(['exception' => 'Walk-in গ্রাহকের জন্য Paid Amount ০ রাখা যাবে না! অনুগ্রহ করে পেমেন্ট দিন অথবা কাস্টমার রেজিস্টার/সিলেক্ট করুন।'], 422);
-            }
+            $paidAmount = max(0, floatval($request->input('paid_amount', 0)));
 
             // Generate Invoice No using dynamic site prefix
             $siteSetting = SiteSetting::first();
@@ -695,7 +702,8 @@ class PosController extends BaseController
                         'exception' => "\"{$itemTitle}\" এর মূল্য ০ হতে পারবে না! বিক্রয় সম্পন্ন করতে অনুগ্রহ করে পণ্যের মূল্য নির্ধারণ করুন।"
                     ], 422);
                 }
-                $itemBaseRate = !empty($item['base_rate']) && floatval($item['base_rate']) > 0
+                $discAmt = floatval($item['discount_amount'] ?? 0);
+                $itemBaseRate = ($discAmt > 0 && !empty($item['base_rate']) && floatval($item['base_rate']) > 0)
                     ? floatval($item['base_rate'])
                     : $rate;
                 $originalAmount += $itemBaseRate * floatval($item['qty'] ?? 1);
@@ -705,6 +713,58 @@ class PosController extends BaseController
             $vat = floatval($request->input('vat', 0));
             $vatPercent = floatval($request->input('vat_percent', 0));
             $totalAmount = max(0, ($originalAmount - $discount) + $vat);
+
+            // Validate & lock requested return credit adjustments
+            $requestedAdjustments = $request->input('return_adjustments', []);
+            $preparedAdjustments = [];
+            $appliedReturnAmount = 0;
+            if (is_array($requestedAdjustments) && !empty($requestedAdjustments)) {
+                $remainingBillToCover = $totalAmount;
+                foreach ($requestedAdjustments as $adj) {
+                    $srId = intval($adj['sales_return_id'] ?? 0);
+                    $reqAmt = round(floatval($adj['amount'] ?? 0), 2);
+                    if ($srId <= 0 || $reqAmt <= 0 || $remainingBillToCover <= 0.01) {
+                        continue;
+                    }
+
+                    $sr = SalesReturn::with('client:id,mobile')->lockForUpdate()->find($srId);
+                    if (!$sr || $sr->status !== 'active') {
+                        throw new Exception("রিটার্ন ক্রেডিট (#{$srId}) পাওয়া যায়নি বা নিষ্ক্রিয়।");
+                    }
+
+                    $isWalkInReturn = $sr->client && $sr->client->mobile === '00000000000';
+                    if ($sr->client_id && $clientId && (int) $sr->client_id !== (int) $clientId && !$isWalkInReturn) {
+                        throw new Exception("রিটার্ন স্লিপ {$sr->return_no} অন্য কাস্টমারের জন্য সংরক্ষিত!");
+                    }
+
+                    $availCredit = round((float) $sr->remaining_credit, 2);
+                    if ($availCredit <= 0.01) {
+                        continue;
+                    }
+
+                    $applyAmt = round(min($reqAmt, $availCredit, $remainingBillToCover), 2);
+                    if ($applyAmt <= 0) {
+                        continue;
+                    }
+
+                    $preparedAdjustments[] = [
+                        'sales_return' => $sr,
+                        'amount'       => $applyAmt,
+                    ];
+                    $appliedReturnAmount = round($appliedReturnAmount + $applyAmt, 2);
+                    $remainingBillToCover = round(max(0, $remainingBillToCover - $applyAmt), 2);
+                }
+            }
+
+            // Cap cash paid amount so cash + return credit never exceeds total invoice amount
+            $netPayableAfterReturn = round(max(0, $totalAmount - $appliedReturnAmount), 2);
+            if ($paidAmount > $netPayableAfterReturn) {
+                $paidAmount = $netPayableAfterReturn;
+            }
+
+            if ($isWalkIn && ($paidAmount + $appliedReturnAmount) <= 0 && $totalAmount > 0) {
+                return response()->json(['exception' => 'Walk-in গ্রাহকের জন্য Paid Amount ০ রাখা যাবে না! অনুগ্রহ করে পেমেন্ট দিন অথবা কাস্টমার রেজিস্টার/সিলেক্ট করুন।'], 422);
+            }
 
             $authAdmin = auth()->guard('admin')->user() ?? auth()->user();
             $createdBy = $authAdmin ? $authAdmin->id : 1;
@@ -722,17 +782,18 @@ class PosController extends BaseController
 
             // Create Invoice
             $invoiceData = [
-                'client_id' => $clientId,
-                'invoice_no' => $invoiceNo,
-                'invoice_date' => date('Y-m-d'),
-                'original_amount' => $originalAmount,
-                'discount' => $discount,
-                'vat' => $vat,
-                'amount' => $totalAmount,
-                'paid_amount' => $paidAmount,
-                'is_previous_due' => 0,
-                'is_closed' => ($paidAmount >= $totalAmount) ? 1 : 0,
-                'status' => 'active',
+                'client_id'              => $clientId,
+                'invoice_no'             => $invoiceNo,
+                'invoice_date'           => date('Y-m-d'),
+                'original_amount'        => $originalAmount,
+                'discount'               => $discount,
+                'vat'                    => $vat,
+                'amount'                 => $totalAmount,
+                'paid_amount'            => $paidAmount,
+                'return_adjusted_amount' => $appliedReturnAmount,
+                'is_previous_due'        => 0,
+                'is_closed'              => (($paidAmount + $appliedReturnAmount) >= ($totalAmount - 0.01)) ? 1 : 0,
+                'status'                 => 'active',
             ];
             if (Schema::hasColumn('invoices', 'created_by')) {
                 $invoiceData['created_by'] = $createdBy;
@@ -748,9 +809,11 @@ class PosController extends BaseController
             // Create Invoice Details & Stock Transactions
             foreach ($cart as $cartItem) {
                 $qty = floatval($cartItem['qty']);
-                $itemBaseRate = !empty($cartItem['base_rate']) && floatval($cartItem['base_rate']) > 0
+                $rate = floatval($cartItem['rate'] ?? 0);
+                $discAmt = floatval($cartItem['discount_amount'] ?? 0);
+                $itemBaseRate = ($discAmt > 0 && !empty($cartItem['base_rate']) && floatval($cartItem['base_rate']) > 0)
                     ? floatval($cartItem['base_rate'])
-                    : floatval($cartItem['rate']);
+                    : $rate;
                 $itemTotal = $qty * $itemBaseRate;
                 $colorId = !empty($cartItem['color_id']) ? $cartItem['color_id'] : null;
                 $sizeId = !empty($cartItem['size_id']) ? $cartItem['size_id'] : null;
@@ -823,12 +886,25 @@ class PosController extends BaseController
                 $mBankingType = $request->input('mbanking_type', null);
                 $trxId = $request->input('trxid', null);
 
-                // Find Cash Account (system_key_name == 'Cash' and account_type == 'Asset')
-                $cashAccount = Account::where('system_key_name', 'Cash')
-                    ->where('account_type', 'Asset')
-                    ->first()
-                    ?? Account::where('system_key_name', 'Cash')->first();
-                $fundAccountId = $cashAccount ? $cashAccount->id : 0;
+                // Resolve Fund Account matching the payment method
+                if ($paymentMethod === 'Cash') {
+                    $fundAccount = Account::where('system_key_name', 'Cash')
+                        ->where('account_type', 'Asset')
+                        ->first()
+                        ?? Account::where('system_key_name', 'Cash')->first();
+                } elseif ($paymentMethod === 'MobileBanking' || in_array($paymentMethod, ['bKash', 'Nagad', 'Rocket'])) {
+                    $fundAccount = Account::where('system_key_name', 'MobileBanking')->first()
+                        ?? Account::where('account_name', 'bKash/Nagad/Rocket')->first()
+                        ?? Account::where('account_name', $paymentMethod)->first()
+                        ?? Account::where('system_key_name', 'Cash')->first();
+                } else {
+                    $fundAccount = Account::where('account_name', $paymentMethod)->first()
+                        ?? Account::where('system_key_name', $paymentMethod)->first()
+                        ?? Account::where('system_key_name', 'Cash')->first();
+                }
+                $fundAccountId = $fundAccount ? $fundAccount->id : 0;
+
+                $receivableAccountId = Account::where('system_key_name', 'accounts-receivable')->value('id') ?? 0;
 
                 $payment = Payment::create([
                     'payslipno' => $invoiceNo,
@@ -848,10 +924,31 @@ class PosController extends BaseController
                     'payment_id' => $payment->id,
                     'reference_type' => 'Invoice',
                     'reference_id' => $invoice->id,
+                    'account_id' => $receivableAccountId,
                     'amount' => $paidAmount,
-                    'is_closed' => ($paidAmount >= $totalAmount) ? 1 : 0,
+                    'is_closed' => (($paidAmount + $appliedReturnAmount) >= ($totalAmount - 0.01)) ? 1 : 0,
                     'status' => 'active',
                 ]);
+
+                $payment->load('payment_details');
+                $this->createVoucherFromPayment($payment, $payment->id);
+            }
+
+            // Record Sales Return Credit Adjustments
+            foreach ($preparedAdjustments as $adjItem) {
+                $sr = $adjItem['sales_return'];
+                SalesReturnAdjustment::create([
+                    'sales_return_id' => $sr->id,
+                    'invoice_id'      => $invoice->id,
+                    'payment_id'      => isset($payment) ? $payment->id : null,
+                    'client_id'       => $clientId,
+                    'adjusted_amount' => $adjItem['amount'],
+                    'adjustment_date' => date('Y-m-d'),
+                    'note'            => "Adjusted against POS Invoice #{$invoiceNo}",
+                    'created_by'      => $createdBy,
+                    'status'          => 'active',
+                ]);
+                $sr->recalculateSettlement();
             }
 
             // Coupon & Loyalty Points Calculation
@@ -889,10 +986,11 @@ class PosController extends BaseController
                 $clientObj->save();
             }
 
-            // 2. Earn loyalty points on net purchase amount
-            if ($couponEnabled && $clientObj && $totalAmount > 0 && $clientObj->mobile !== '00000000000') {
+            // 2. Earn loyalty points on net cash/bill amount (excluding returned credit reused)
+            $pointEarnableAmount = max(0, $totalAmount - $appliedReturnAmount);
+            if ($couponEnabled && $clientObj && $pointEarnableAmount > 0 && $clientObj->mobile !== '00000000000') {
                 $pointEarnRate = floatval($siteSetting->point_earn_rate ?: 1);
-                $pointsEarned = round($totalAmount * $pointEarnRate);
+                $pointsEarned = round($pointEarnableAmount * $pointEarnRate);
 
                 if ($pointsEarned > 0) {
                     $clientObj->refresh();
@@ -926,6 +1024,7 @@ class PosController extends BaseController
             // Load full payload for printing
             $fullInvoice = Invoice::with([
                 'client',
+                'return_adjustments.salesReturn:id,return_no,return_date,total_refund_amount',
                 'details' => function($q) {
                     $q->with([
                         'item' => function($iq) {
@@ -987,6 +1086,7 @@ class PosController extends BaseController
 
         // Calculate already returned quantities and remaining returnable for each item (from both StockTransaction and Wastage)
         foreach ($invoices as $invoice) {
+            $invoice->invoice_due = max(0, round((float) $invoice->amount - (float) $invoice->paid_amount - (float) ($invoice->return_adjusted_amount ?? 0), 2));
             foreach ($invoice->details as $detail) {
                 $clientReturnedQty = StockTransaction::where('reference_type', 'SalesReturn')
                     ->where('reference_id', (string)$invoice->id)
@@ -1037,11 +1137,70 @@ class PosController extends BaseController
         return response()->json($invoices);
     }
 
+    public function lookupReturnCredit(Request $request)
+    {
+        $term = trim($request->input('term') ?? $request->input('return_no') ?? '');
+        if (empty($term)) {
+            return response()->json(['matches' => [], 'return_credit' => null]);
+        }
+
+        $returns = SalesReturn::with(['client', 'invoice:id,invoice_no'])
+            ->where('status', 'active')
+            ->where('is_settled', 0)
+            ->where(function ($q) use ($term) {
+                $q->where('return_no', 'like', "%{$term}%")
+                    ->orWhereHas('client', function ($cq) use ($term) {
+                        $cq->where('mobile', 'like', "%{$term}%")
+                            ->orWhere('name', 'like', "%{$term}%");
+                    });
+            })
+            ->orderByDesc('id')
+            ->limit(15)
+            ->get();
+
+        $matches = [];
+        foreach ($returns as $sr) {
+            $remaining = round((float) $sr->remaining_credit, 2);
+            if ($remaining <= 0.01) {
+                continue;
+            }
+            if ($sr->client) {
+                $this->attachClientExtras($sr->client);
+            }
+            $matches[] = [
+                'id'                  => $sr->id,
+                'sales_return_id'     => $sr->id,
+                'return_no'           => $sr->return_no,
+                'return_date'         => $sr->return_date,
+                'invoice_id'          => $sr->invoice_id,
+                'invoice_no'          => $sr->invoice?->invoice_no,
+                'client_id'           => $sr->client_id,
+                'client'              => $sr->client,
+                'total_refund_amount' => round((float) $sr->total_refund_amount, 2),
+                'refunded_amount'     => round((float) $sr->refunded_amount, 2),
+                'adjusted_amount'     => round((float) $sr->adjusted_amount, 2),
+                'remaining_credit'    => $remaining,
+                'settlement_type'     => $sr->settlement_type,
+                'is_settled'          => (bool) $sr->is_settled,
+            ];
+        }
+
+        $exact = collect($matches)->first(function ($m) use ($term) {
+            return strcasecmp($m['return_no'], $term) === 0;
+        }) ?? ($matches[0] ?? null);
+
+        return response()->json([
+            'return_credit' => $exact,
+            'matches'       => $matches,
+        ]);
+    }
+
     public function processReturn(Request $request)
     {
         $request->validate([
             'invoice_id' => 'required|exists:invoices,id',
             'return_reason' => 'required|string|in:Client request,Wastage,Date Expaired',
+            'settlement_type' => 'nullable|string|in:refund,credit,due_adjusted',
             'return_items' => 'required|array|min:1',
             'return_items.*.item_id' => 'required|exists:items,id',
             'return_items.*.qty' => 'required|numeric|min:0.01',
@@ -1232,59 +1391,12 @@ class PosController extends BaseController
                 ]);
             }
 
-            // 2. Resolve Fund / Cash Account
+            $settlementType = $request->input('settlement_type', 'refund');
             $paymentMethod = $request->input('payment_method', 'Cash');
-            $fundAccount = null;
-            if ($paymentMethod === 'Cash') {
-                $fundAccount = Account::where('system_key_name', 'Cash')
-                    ->where('account_type', 'Asset')
-                    ->first()
-                    ?? Account::where('system_key_name', 'Cash')->first();
-            } elseif ($paymentMethod === 'MobileBanking' || in_array($paymentMethod, ['bKash', 'Nagad', 'Rocket'])) {
-                $fundAccount = Account::where('system_key_name', 'MobileBanking')->first()
-                    ?? Account::where('account_name', 'bKash/Nagad/Rocket')->first()
-                    ?? Account::where('account_name', $paymentMethod)->first();
-            } else {
-                $fundAccount = Account::where('account_name', $paymentMethod)->first()
-                    ?? Account::where('system_key_name', $paymentMethod)->first();
-            }
-            $fundAccountId = $fundAccount ? $fundAccount->id : 1;
-
-            // 3. Create Payment record in Payment module (payment_type = 'Pay')
-            $slipNo = Payment::getPaySlipNo();
-            $payment = Payment::create([
-                'payslipno'       => $slipNo,
-                'payment_type'    => 'Pay',
-                'client_id'       => $invoice->client_id,
-                'payment_date'    => date('Y-m-d'),
-                'discount'        => 0,
-                'amount'          => $totalRefund,
-                'fund_account_id' => $fundAccountId,
-                'payment_method'  => $paymentMethod,
-                'mbanking_type'   => $request->input('mbanking_type', null),
-                'trxid'           => $request->input('trxid', null),
-                'account_name'    => 'Sales Return',
-                'status'          => 'active',
-            ]);
-
-            // 4. Create PaymentDetail record
-            PaymentDetail::create([
-                'payment_id'     => $payment->id,
-                'reference_type' => 'SalesReturn',
-                'reference_id'   => $invoice->id,
-                'account_id'     => $salesReturnAccount->id,
-                'amount'         => $totalRefund,
-                'is_closed'      => 1,
-                'status'         => 'active',
-            ]);
-
-            // 5. Generate Double-Entry Accounting Voucher (Debit: Sales Return, Credit: Cash/Bank)
-            $this->createVoucherFromPayment($payment, $payment->id);
-
-            // 6. Record in SalesReturn & SalesReturnDetail
             $returnNo = SalesReturn::generateReturnNo();
             $totalReturnQty = array_sum(array_column($validatedItems, 'qty'));
 
+            // 2. Create SalesReturn record first so downstream references point to $salesReturn->id
             $salesReturn = SalesReturn::create([
                 'return_no'           => $returnNo,
                 'invoice_id'          => $invoice->id,
@@ -1292,13 +1404,19 @@ class PosController extends BaseController
                 'branch_id'           => $invoice->branch_id ?? 1,
                 'return_date'         => date('Y-m-d'),
                 'return_reason'       => $returnReason,
+                'settlement_type'     => $settlementType,
                 'note'                => $request->input('note', null),
-                'payment_method'      => $paymentMethod,
-                'mbanking_type'       => $request->input('mbanking_type', null),
-                'trxid'               => $request->input('trxid', null),
+                'payment_method'      => $settlementType === 'refund'
+                    ? $paymentMethod
+                    : ($settlementType === 'due_adjusted' ? 'Due Adjustment' : 'Return Credit'),
+                'mbanking_type'       => $settlementType === 'refund' ? $request->input('mbanking_type', null) : null,
+                'trxid'               => $settlementType === 'refund' ? $request->input('trxid', null) : null,
                 'total_qty'           => $totalReturnQty,
                 'total_refund_amount' => $totalRefund,
-                'payment_id'          => $payment->id,
+                'refunded_amount'     => $settlementType === 'refund' ? $totalRefund : 0,
+                'adjusted_amount'     => 0,
+                'is_settled'          => $settlementType === 'refund' ? 1 : 0,
+                'payment_id'          => null,
                 'wastage_id'          => $wastage ? $wastage->id : null,
                 'created_by'          => $adminId,
                 'status'              => 'active',
@@ -1324,23 +1442,127 @@ class PosController extends BaseController
                 ]);
             }
 
+            $payment = null;
+            $absorbedAmount = 0;
+
+            if ($settlementType === 'refund') {
+                // Instant Cash/Bank Refund: Payment ('Pay') + Dr Sales Return / Cr Cash
+                $fundAccount = null;
+                if ($paymentMethod === 'Cash') {
+                    $fundAccount = Account::where('system_key_name', 'Cash')
+                        ->where('account_type', 'Asset')
+                        ->first()
+                        ?? Account::where('system_key_name', 'Cash')->first();
+                } elseif ($paymentMethod === 'MobileBanking' || in_array($paymentMethod, ['bKash', 'Nagad', 'Rocket'])) {
+                    $fundAccount = Account::where('system_key_name', 'MobileBanking')->first()
+                        ?? Account::where('account_name', 'bKash/Nagad/Rocket')->first()
+                        ?? Account::where('account_name', $paymentMethod)->first();
+                } else {
+                    $fundAccount = Account::where('account_name', $paymentMethod)->first()
+                        ?? Account::where('system_key_name', $paymentMethod)->first();
+                }
+                $fundAccountId = $fundAccount ? $fundAccount->id : 1;
+
+                $slipNo = Payment::getPaySlipNo();
+                $payment = Payment::create([
+                    'payslipno'       => $slipNo,
+                    'payment_type'    => 'Pay',
+                    'client_id'       => $invoice->client_id,
+                    'payment_date'    => date('Y-m-d'),
+                    'discount'        => 0,
+                    'amount'          => $totalRefund,
+                    'fund_account_id' => $fundAccountId,
+                    'payment_method'  => $paymentMethod,
+                    'mbanking_type'   => $request->input('mbanking_type', null),
+                    'trxid'           => $request->input('trxid', null),
+                    'account_name'    => 'Sales Return',
+                    'status'          => 'active',
+                ]);
+
+                PaymentDetail::create([
+                    'payment_id'     => $payment->id,
+                    'reference_type' => 'SalesReturn',
+                    'reference_id'   => $salesReturn->id,
+                    'account_id'     => $salesReturnAccount->id,
+                    'amount'         => $totalRefund,
+                    'is_closed'      => 1,
+                    'status'         => 'active',
+                ]);
+
+                $salesReturn->payment_id = $payment->id;
+                $salesReturn->save();
+
+                $this->createVoucherFromPayment($payment, $payment->id);
+            } else {
+                // Held Return Credit or Invoice Due Adjustment:
+                // Journal Voucher: Dr Sales Return / Cr Accounts Receivable (Client)
+                $this->createSalesReturnCreditVoucher($salesReturn);
+
+                if ($settlementType === 'due_adjusted') {
+                    $lockedInv = Invoice::lockForUpdate()->find($invoice->id);
+                    $invDue = max(
+                        0,
+                        round(
+                            (float) $lockedInv->amount
+                            - $this->getRefPaidAmount('Invoice', $lockedInv->id)
+                            - $this->getRefReturnAdjustedAmount($lockedInv->id),
+                            2
+                        )
+                    );
+                    $absorbedAmount = round(min($totalRefund, $invDue), 2);
+                    if ($absorbedAmount > 0) {
+                        SalesReturnAdjustment::create([
+                            'sales_return_id' => $salesReturn->id,
+                            'invoice_id'      => $lockedInv->id,
+                            'payment_id'      => null,
+                            'client_id'       => $invoice->client_id,
+                            'adjusted_amount' => $absorbedAmount,
+                            'adjustment_date' => date('Y-m-d'),
+                            'note'            => "Adjusted against Invoice #{$lockedInv->invoice_no} due on return",
+                            'created_by'      => $adminId,
+                            'status'          => 'active',
+                        ]);
+                        $this->recalculateReference('Invoice', $lockedInv->id);
+                    }
+
+                    $salesReturn->settlement_type = ($absorbedAmount >= ($totalRefund - 0.01)) ? 'due_adjusted' : 'credit';
+                    $salesReturn->save();
+                    $salesReturn->recalculateSettlement();
+                }
+            }
+
+            $salesReturn->refresh();
+
             DB::commit();
 
-            $statusMsg = ($returnReason === 'Client request') 
-                ? 'পণ্য স্টকে সফলভাবে যুক্ত হয়েছে এবং পেমেন্ট রেকর্ড সম্পন্ন হয়েছে।' 
-                : "পণ্য ওয়েস্টেজ মডিউলে (Audit #{$wastageAuditNo}) এন্ট্রি হয়েছে এবং পেমেন্ট রেকর্ড সম্পন্ন হয়েছে।";
+            if ($settlementType === 'credit') {
+                $statusMsg = ($returnReason === 'Client request' ? 'পণ্য স্টকে যুক্ত হয়েছে এবং ' : "ওয়েস্টেজ অডিট (#{$wastageAuditNo}) এন্ট্রি হয়েছে এবং ")
+                    . "রিটার্ন ক্রেডিট ({$returnNo}: ৳ " . number_format($totalRefund, 2) . ") নতুন ইনভয়েসে এডজাস্ট করার জন্য সংরক্ষিত হয়েছে।";
+            } elseif ($settlementType === 'due_adjusted') {
+                $remText = $salesReturn->remaining_credit > 0.01
+                    ? " অবশিষ্ট ৳ " . number_format($salesReturn->remaining_credit, 2) . " ক্রেডিট হিসেবে আছে।"
+                    : "";
+                $statusMsg = "ইনভয়েসের বকেয়া থেকে ৳ " . number_format($absorbedAmount, 2) . " সমন্বয় করা হয়েছে।" . $remText;
+            } else {
+                $statusMsg = ($returnReason === 'Client request')
+                    ? 'পণ্য স্টকে সফলভাবে যুক্ত হয়েছে এবং পেমেন্ট রেকর্ড সম্পন্ন হয়েছে।'
+                    : "পণ্য ওয়েস্টেজ মডিউলে (Audit #{$wastageAuditNo}) এন্ট্রি হয়েছে এবং পেমেন্ট রেকর্ড সম্পন্ন হয়েছে।";
+            }
 
             return response()->json([
-                'success' => true,
-                'message' => "Sales return processed successfully ({$returnReason})! {$statusMsg}",
-                'return_no' => $returnNo,
-                'sales_return_id' => $salesReturn->id,
-                'refund_amount' => $totalRefund,
-                'payment_id' => $payment->id,
-                'payslipno' => $payment->payslipno,
+                'success'          => true,
+                'message'          => "Sales return processed successfully ({$returnReason})! {$statusMsg}",
+                'return_no'        => $returnNo,
+                'sales_return_id'  => $salesReturn->id,
+                'refund_amount'    => $totalRefund,
+                'settlement_type'  => $salesReturn->settlement_type,
+                'absorbed_amount'  => $absorbedAmount,
+                'remaining_credit' => round((float) $salesReturn->remaining_credit, 2),
+                'payment_id'       => $payment?->id,
+                'payslipno'        => $payment?->payslipno,
                 'wastage_audit_no' => $wastageAuditNo,
-                'return_reason' => $returnReason,
-                'note' => $salesReturn->note,
+                'return_reason'    => $returnReason,
+                'note'             => $salesReturn->note,
             ]);
 
         } catch (Exception $ex) {

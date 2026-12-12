@@ -218,11 +218,15 @@ export default {
             type: Boolean,
             default: true,
         },
+        defaultAdvanceFilter: {
+            type: Boolean,
+            default: false,
+        },
     },
 
     data() {
         return {
-            show_advance_filter: false,
+            show_advance_filter: this.defaultAdvanceFilter,
             is_focus_bg: false,
             isSearchReadonly: true,
             old_search_field_name: this.search_data?.field_name,

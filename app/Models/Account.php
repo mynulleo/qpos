@@ -19,6 +19,9 @@ class Account extends BaseModel
 
     public function getNameAttribute()
     {
+        if (!array_key_exists('account_name', $this->attributes) && array_key_exists('name', $this->attributes)) {
+            return $this->attributes['name'];
+        }
         $code = trim($this->attributes['account_code'] ?? '');
         $name = $this->attributes['account_name'] ?? '';
         return $code !== '' ? "{$code} - {$name}" : $name;

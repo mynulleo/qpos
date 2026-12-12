@@ -735,10 +735,6 @@ export default {
     }
   },
   methods: {
-    formatPrice(val) {
-      const f = parseFloat(val);
-      return isNaN(f) ? '0.00' : f.toFixed(2);
-    },
     getPaymentStatusText(inv) {
       const due = floatval(inv.amount) - floatval(inv.paid_amount);
       if (due <= 0.01) return 'Paid';

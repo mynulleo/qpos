@@ -683,10 +683,25 @@ class ChallanController extends BaseController
                 $calculatedOriginalAmount = 0;
                 $lines = [];
 
+                $siteSetting = SiteSetting::first();
+                $saleNature = strtolower($siteSetting->sale_nature ?? 'both');
+                $clientType = strtolower($challan->client->customer_type ?? 'retail');
+                $effectivePriceType = $saleNature === 'retail'
+                    ? 'retail'
+                    : ($saleNature === 'wholesale' ? 'wholesale' : ($clientType === 'wholesale' ? 'wholesale' : 'retail'));
+
                 foreach ($acceptedDetails as $detail) {
                     $reqItem = collect($request->items)->firstWhere('id', $detail->id);
                     $qty = floatval($reqItem['qty'] ?? $detail->receive_qty);
-                    $rate = floatval($reqItem['rate'] ?? ($detail->item ? ($detail->item->retail_price ?? $detail->item->wholesale_price ?? 0) : 0));
+                    $defaultRate = 0;
+                    if ($detail->item) {
+                        $retail = floatval($detail->item->retail_price ?? 0);
+                        $wholesale = floatval($detail->item->wholesale_price ?? 0);
+                        $defaultRate = $effectivePriceType === 'wholesale'
+                            ? ($wholesale > 0 ? $wholesale : $retail)
+                            : ($retail > 0 ? $retail : $wholesale);
+                    }
+                    $rate = floatval($reqItem['rate'] ?? $defaultRate);
                     $lineTotal = $qty * $rate;
                     $calculatedOriginalAmount += $lineTotal;
 

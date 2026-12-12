@@ -227,13 +227,14 @@ class InvoiceController extends BaseController
             'details' => function ($q) {
                 $q->with([
                     'item' => function ($iq) {
-                        $iq->with('category:id,title', 'brand:id,title', 'series:id,title', 'unit:id,title');
+                        $iq->with('category:id,title', 'brand:id,title', 'series:id,title', 'unit:id,title', 'itemPrices:id,item_id,color_id,size_id,retail_price,wholesale_price,selling_price');
                     },
                     'color:id,title',
                     'size:id,title'
                 ]);
             },
-            'payment_details.payment'
+            'payment_details.payment',
+            'return_adjustments.salesReturn:id,return_no,return_date,total_refund_amount',
         ])->findOrFail($id);
 
         // 1. Client History Summary
@@ -249,12 +250,13 @@ class InvoiceController extends BaseController
             $allClientInvoices = Invoice::where('client_id', $clientId)->get();
             $lifetimeSales = $allClientInvoices->sum('amount');
             $lifetimePaid = $allClientInvoices->sum('paid_amount');
+            $lifetimeReturnAdjusted = $allClientInvoices->sum('return_adjusted_amount');
 
             $clientHistory = [
                 'total_orders' => $allClientInvoices->count(),
                 'lifetime_sales' => $lifetimeSales,
                 'lifetime_paid' => $lifetimePaid,
-                'lifetime_due' => max(0, $lifetimeSales - $lifetimePaid),
+                'lifetime_due' => max(0, $lifetimeSales - $lifetimePaid - $lifetimeReturnAdjusted),
                 'current_due' => $invoice->client->current_due ?? 0,
             ];
 
@@ -318,6 +320,15 @@ class InvoiceController extends BaseController
             $warrantyType = $d->warranty_type && $d->warranty_type !== 'none' ? $d->warranty_type : 'none';
             $warrantyPeriod = $d->warranty_type && $d->warranty_type !== 'none' ? $d->warranty_period : null;
 
+            $matchedVariantPrice = null;
+            if ($d->item && $d->item->relationLoaded('itemPrices') && $d->item->itemPrices->isNotEmpty()) {
+                $matchedVariantPrice = $d->item->itemPrices->first(function ($ip) use ($colorId, $sizeId) {
+                    return ($ip->color_id ?: null) == ($colorId ?: null) && ($ip->size_id ?: null) == ($sizeId ?: null);
+                });
+            }
+            $retailPrice = floatval($matchedVariantPrice?->retail_price ?? ($d->item?->retail_price ?? ($d->item?->selling_price ?? $d->amount)));
+            $wholesalePrice = floatval($matchedVariantPrice?->wholesale_price ?? ($d->item?->wholesale_price ?? $retailPrice));
+
             return [
                 'id' => $d->id,
                 'invoice_id' => $d->invoice_id,
@@ -340,6 +351,9 @@ class InvoiceController extends BaseController
                 'qty' => floatval($d->qty),
                 'amount' => floatval($d->amount),
                 'total_amount' => floatval($d->total_amount),
+                'retail_price' => $retailPrice,
+                'wholesale_price' => $wholesalePrice,
+                'item_prices' => $d->item ? $d->item->itemPrices : [],
                 'status' => $d->status,
                 // ⭐️ Requested Item Insights
                 'present_stock' => floatval($variantStock),
@@ -357,11 +371,12 @@ class InvoiceController extends BaseController
             ->get();
 
         // 4. Calculations
-        $dueAmount = max(0, floatval($invoice->amount) - floatval($invoice->paid_amount));
+        $returnAdjusted = floatval($invoice->return_adjusted_amount ?? 0);
+        $dueAmount = max(0, round(floatval($invoice->amount) - floatval($invoice->paid_amount) - $returnAdjusted, 2));
         $paymentStatus = 'Paid';
-        if ($dueAmount > 0 && floatval($invoice->paid_amount) > 0) {
+        if ($dueAmount > 0 && (floatval($invoice->paid_amount) + $returnAdjusted) > 0) {
             $paymentStatus = 'Partial';
-        } elseif ($dueAmount > 0 && floatval($invoice->paid_amount) <= 0) {
+        } elseif ($dueAmount > 0 && (floatval($invoice->paid_amount) + $returnAdjusted) <= 0) {
             $paymentStatus = 'Due';
         }
 
@@ -400,6 +415,7 @@ class InvoiceController extends BaseController
             'vat' => floatval($invoice->vat ?? 0),
             'vat_percent' => floatval($invoice->vat_percent ?? 0),
             'amount' => floatval($invoice->amount),
+            'return_adjusted_amount' => $returnAdjusted,
             'paid_amount' => floatval($invoice->paid_amount),
             'due_amount' => $dueAmount,
             'payment_status' => $paymentStatus,
@@ -419,6 +435,7 @@ class InvoiceController extends BaseController
             'invoice_details' => $details,
             'payment_details' => $invoice->payment_details,
             'returns' => $returns,
+            'return_adjustments' => $invoice->return_adjustments,
             'terms_conditions' => $invoice->terms_conditions ?? [],
         ]);
     }
@@ -792,6 +809,7 @@ class InvoiceController extends BaseController
             [
                 'client',
                 'creator',
+                'return_adjustments.salesReturn:id,return_no,return_date,total_refund_amount',
                 'invoice_details' => function($q) {
                     $q->with([
                         'item' => function($iq) {
@@ -810,6 +828,8 @@ class InvoiceController extends BaseController
             $previous_due = $this->previousDue($client_id, $invoice->id);
             $invoice->previous_due = $previous_due;
             $invoice->total_amount  = $invoice->amount + $previous_due;
+            $invoice->return_adjusted_amount = floatval($invoice->return_adjusted_amount ?? 0);
+            $invoice->due_amount = max(0, round((float) $invoice->amount - (float) $invoice->paid_amount - $invoice->return_adjusted_amount, 2));
 
             $site = SiteSetting::first();
             if ($site) {

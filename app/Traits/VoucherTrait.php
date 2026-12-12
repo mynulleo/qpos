@@ -11,6 +11,7 @@ use App\Models\Supplier;
 use App\Models\FinancialYear;
 use App\Models\VoucherDetail;
 use App\Models\SalarySheetDetail;
+use App\Models\SalesReturn;
 use Illuminate\Support\Facades\DB;
 
 trait VoucherTrait
@@ -178,18 +179,20 @@ trait VoucherTrait
             foreach ($payment->payment_details as $detail) {
                 if ($payment->payment_type == 'Receive') {
                     $received_amount = $detail['amount'];
+                    $receivable_account_id = !empty($detail['account_id'])
+                        ? $detail['account_id']
+                        : $this->getAccountID('accounts-receivable');
 
                     // Credit Client Receivable
                     VoucherDetail::create([
                         'voucher_id'      => $voucher->id,
-                        'account_id'      => $detail['account_id'],
+                        'account_id'      => $receivable_account_id,
                         'dr_amount'       => 0,
                         'cr_amount'       => $received_amount,
                         'reference_type'  => 'Client',
                         'reference_id'    => $payment->client_id,
                     ]);
-                }
-                elseif ($payment->payment_type == 'Pay') {
+                } elseif ($payment->payment_type == 'Pay') {
                     $module = null;
                     $module_id = null;
                     $payable_account_id = $this->getAccountID('accounts-payable');
@@ -198,21 +201,15 @@ trait VoucherTrait
                         $payable_account_id = $this->getAccountID('accounts-payable');
                         $module = 'Supplier';
                         $module_id = $payment->supplier_id;
-                    }
-
-                    if ($detail['reference_type'] == 'SalarySheet' || $detail['reference_type'] == 'SalarySheetDetail') {
+                    } elseif ($detail['reference_type'] == 'SalarySheet' || $detail['reference_type'] == 'SalarySheetDetail') {
                         $payable_account_id = $this->getAccountID('salary-payable');
                         $module = 'Employee';
                         $module_id = $payment->employee_id;
-                    }
-
-                    if ($detail['reference_type'] == 'ExpenseDetail') {
+                    } elseif ($detail['reference_type'] == 'ExpenseDetail') {
                         $payable_account_id = $this->getAccountID('expense-payable');
-                        $module = 'Office Expense';
-                        $module_id = $detail['reference_id'];
-                    }
-
-                    if ($detail['reference_type'] == 'Commission') {
+                        $module = !empty($payment->employee_id) ? 'Employee' : 'Office Expense';
+                        $module_id = !empty($payment->employee_id) ? $payment->employee_id : $detail['reference_id'];
+                    } elseif ($detail['reference_type'] == 'Commission') {
                         $payable_account_id = $this->getAccountID('commission-payable');
                         if (!empty($payment->agent_id)) {
                             $module = 'Agent';
@@ -224,12 +221,23 @@ trait VoucherTrait
                             $module = 'Others';
                             $module_id = null;
                         }
-                    }
-
-                    if ($detail['reference_type'] == 'SalesReturn' || !empty($detail['account_id'])) {
-                        $payable_account_id = !empty($detail['account_id']) ? $detail['account_id'] : $this->getAccountID('sales-return');
+                    } elseif ($detail['reference_type'] == 'SalesReturn') {
+                        $salesReturn = SalesReturn::find($detail['reference_id']);
+                        // Held credit / partial due-adjusted returns already posted Dr SalesReturn / Cr AR on return creation;
+                        // paying them out in cash settles Accounts Receivable instead of double-debiting Sales Return.
+                        if ($salesReturn && $salesReturn->settlement_type !== 'refund') {
+                            $payable_account_id = $this->getAccountID('accounts-receivable');
+                        } else {
+                            $payable_account_id = !empty($detail['account_id'])
+                                ? $detail['account_id']
+                                : $this->getExpenseAccount('SalesReturn');
+                        }
                         $module = 'Client';
                         $module_id = $payment->client_id;
+                    } elseif (!empty($detail['account_id'])) {
+                        $payable_account_id = $detail['account_id'];
+                        $module = $ref_type ?: $payment->reference_type;
+                        $module_id = $ref_id ?: $payment->reference_id;
                     }
 
                     // Debit side (Payable A/C or Sales Return / Expense Head)
@@ -243,6 +251,69 @@ trait VoucherTrait
                     ]);
                 }
             }
+        });
+    }
+
+    /**
+     * Create or update a Journal voucher when a Sales Return is held as credit or adjusted against invoice due.
+     * Dr. Sales Return / Cr. Accounts Receivable (Client)
+     */
+    public function createSalesReturnCreditVoucher(SalesReturn $salesReturn)
+    {
+        $amount = round((float) $salesReturn->total_refund_amount, 2);
+        if ($amount <= 0) {
+            return;
+        }
+
+        DB::transaction(function () use ($salesReturn, $amount) {
+            $salesReturnAccountId = $this->getExpenseAccount('SalesReturn');
+            $receivableAccountId = $this->getAccountID('accounts-receivable');
+            $voucherDate = $salesReturn->return_date
+                ? date('Y-m-d', strtotime($salesReturn->return_date))
+                : now()->toDateString();
+
+            $voucher = Voucher::where('source', 'SalesReturn')
+                ->where('source_id', $salesReturn->id)
+                ->first();
+
+            $attrs = [
+                'voucher_date'      => $voucherDate,
+                'voucher_type'      => 'Journal',
+                'narration'         => 'Sales Return Credit - ' . ($salesReturn->return_no ?? ('#' . $salesReturn->id)),
+                'financial_year_id' => $this->getFinancialYearId(),
+                'source'            => 'SalesReturn',
+                'source_id'         => $salesReturn->id,
+                'status'            => 'active',
+            ];
+
+            if ($voucher) {
+                $voucher->update($attrs);
+                VoucherDetail::where('voucher_id', $voucher->id)->delete();
+            } else {
+                $attrs['voucherno'] = Voucher::generateVoucherNo();
+                $voucher = Voucher::create($attrs);
+            }
+
+            $refType = $salesReturn->client_id ? 'Client' : null;
+            $refId = $salesReturn->client_id ?: null;
+
+            VoucherDetail::create([
+                'voucher_id'     => $voucher->id,
+                'account_id'     => $salesReturnAccountId,
+                'dr_amount'      => $amount,
+                'cr_amount'      => 0,
+                'reference_type' => $refType,
+                'reference_id'   => $refId,
+            ]);
+
+            VoucherDetail::create([
+                'voucher_id'     => $voucher->id,
+                'account_id'     => $receivableAccountId,
+                'dr_amount'      => 0,
+                'cr_amount'      => $amount,
+                'reference_type' => $refType,
+                'reference_id'   => $refId,
+            ]);
         });
     }
 
@@ -305,12 +376,12 @@ trait VoucherTrait
                     ? $payment->fund_account_id
                     : $this->getSystemAccount($payment->payment_method);
 
-                // 1️⃣ Credit Cash/Bank
+                // 1️⃣ Cash/Bank entry (DR on Receive, CR on Pay)
                 VoucherDetail::create([
                     'voucher_id'      => $voucher->id,
                     'account_id'      => $cash_bank_account,
-                    'dr_amount'       => 0,
-                    'cr_amount'       => $payment->amount,
+                    'dr_amount'       => $payment->payment_type == 'Receive' ? $payment->amount : 0,
+                    'cr_amount'       => $payment->payment_type == 'Receive' ? 0 : $payment->amount,
                     'reference_type'  => null,
                     'reference_id'    => null,
                 ]);
@@ -373,10 +444,10 @@ trait VoucherTrait
 
                         // Other deduction (CR)
                         if ($ssd->deduct > 0) {
-                            $employee_loan_account_id = $this->getAccountID('employee-salary-deduction');
+                            $employee_deduction_account_id = $this->getAccountID('employee-salary-deduction');
                             VoucherDetail::create([
                                 'voucher_id'     => $voucher->id,
-                                'account_id'     => $payableAccountId,
+                                'account_id'     => $employee_deduction_account_id,
                                 'dr_amount'      => 0,
                                 'cr_amount'      => $ssd->deduct,
                                 'reference_type' => 'Employee',
@@ -387,13 +458,13 @@ trait VoucherTrait
                         // finally mark paid
                         $ssd->is_paid = 1;
                         $ssd->save();
-                    } elseif ($detail['reference_type'] == 'LoanInfo') {
+                    } elseif ($detail['reference_type'] == 'LoanInfo' || $detail['reference_type'] == 'LoanInstallment') {
                         $employee_loan_account_id = $this->getAccountID('employee-loan-receivable');
                         if ($payment->payment_type == 'Receive') {
                             VoucherDetail::create([
                                 'voucher_id'     => $voucher->id,
-                                'account_id'     => $employee_loan_account_id, // Sales Revenue
-                                'reference_type' => 'Employee', //
+                                'account_id'     => $employee_loan_account_id,
+                                'reference_type' => 'Employee',
                                 'reference_id'   => $payment->employee_id,
                                 'dr_amount'      => 0,
                                 'cr_amount'      => $detail['amount'],
@@ -401,8 +472,8 @@ trait VoucherTrait
                         } else {
                             VoucherDetail::create([
                                 'voucher_id'     => $voucher->id,
-                                'account_id'     => $employee_loan_account_id, // Sales Revenue
-                                'reference_type' => 'Employee', //
+                                'account_id'     => $employee_loan_account_id,
+                                'reference_type' => 'Employee',
                                 'reference_id'   => $payment->employee_id,
                                 'dr_amount'      => $detail['amount'],
                                 'cr_amount'      => 0,

@@ -139,33 +139,27 @@
                   <div v-if="cust.current_due > 0" class="small font-monospace" :class="selectedCustomerIndex === cIdx ? 'text-white-50' : 'text-danger'">
                     Due: ৳{{ $bnNum(formatPrice(cust.current_due)) }}
                   </div>
+                  <div v-if="cust.available_return_credit > 0" class="small font-monospace" :class="selectedCustomerIndex === cIdx ? 'text-warning' : 'text-success'">
+                    Credit: ৳{{ $bnNum(formatPrice(cust.available_return_credit)) }}
+                  </div>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Selected Customer Info Pill with Interactive Price Type Switch -->
+          <!-- Selected Customer Info Pill -->
           <div v-if="client.id" class="d-flex flex-wrap align-items-center gap-2 flex-grow-1 justify-content-between bg-light p-1 px-3 rounded border">
             <div class="d-flex align-items-center gap-2 flex-wrap">
               <span class="fw-bold text-dark fs-6">{{ client.name }}</span>
-              <!-- Interactive Customer Type / Price Switch Button -->
-              <button
-                type="button"
-                class="btn btn-xs rounded-pill px-2.5 py-0.5 fw-bold d-flex align-items-center gap-1 shadow-sm border"
-                :class="client.customer_type === 'wholesale' ? 'btn-primary text-white' : 'btn-outline-secondary bg-white text-dark'"
-                @click="toggleCustomerPriceType"
-                :title="$t('Click to toggle price nature between Retail & Wholesale for this sale')"
-              >
-                <i class="fas" :class="client.customer_type === 'wholesale' ? 'fa-boxes text-warning' : 'fa-user-tag text-primary'"></i>
-                <span>{{ client.customer_type === 'wholesale' ? $t('Wholesale Customer (পাইকারি)') : $t('Retail Customer (খুচরা)') }}</span>
-                <i class="fas fa-sync-alt ms-1 text-muted" style="font-size: 9px;"></i>
-              </button>
               <small class="text-muted font-monospace"><i class="fas fa-phone-alt theme-icon me-1"></i>{{ client.mobile }}</small>
               <small class="text-muted" v-if="client.address && client.address !== 'N/A'">({{ client.address }})</small>
             </div>
             <div class="d-flex align-items-center gap-2">
               <span class="badge bg-danger bg-opacity-10 text-danger border border-danger font-monospace px-2 py-1" v-if="client.current_due > 0">
                 {{ $t('Due') }}: {{ $t('Tk.') }} {{ $bnNum(formatPrice(client.current_due)) }}
+              </span>
+              <span class="badge bg-success bg-opacity-10 text-success border border-success font-monospace px-2 py-1" v-if="client.available_return_credit > 0">
+                <i class="fas fa-exchange-alt me-1"></i>{{ $t('Return Credit') }}: {{ $t('Tk.') }} {{ $bnNum(formatPrice(client.available_return_credit)) }}
               </span>
               <span class="badge bg-warning text-dark border font-monospace px-2 py-1" v-if="client.coupon_enabled">
                 <i class="fas fa-gift me-1"></i>{{ $bnNum(formatPrice(client.points_balance || 0)) }} {{ $t('Pts') }} (≈ {{ $t('Tk.') }} {{ $bnNum(formatPrice(client.points_value_in_tk || 0)) }})
@@ -198,6 +192,7 @@
               style="max-width: 150px;"
             >
             <select
+              v-if="saleNature === 'both'"
               class="form-select form-select-sm client-input"
               v-model="newClient.customer_type"
               style="max-width: 130px;"
@@ -224,6 +219,39 @@
           <div v-else class="text-muted small d-flex align-items-center gap-2">
             <span class="badge bg-light text-secondary border px-2 py-1">
               <i class="fas fa-walking theme-icon me-1"></i>{{ $t('Walk-in Customer') }}
+            </span>
+          </div>
+
+          <!-- 🏷️ Retail / Wholesale Switch (When Sale Nature is 'both') or Locked Mode Badge -->
+          <div class="d-flex align-items-center gap-1 ms-auto">
+            <div v-if="saleNature === 'both'" class="btn-group btn-group-sm shadow-sm" role="group" :title="$t('Switch invoice price between Retail & Wholesale')">
+              <button
+                type="button"
+                class="btn btn-sm fw-bold px-2.5 py-1 d-flex align-items-center gap-1"
+                :class="effectivePriceNature === 'retail' ? 'btn-primary text-white' : 'btn-outline-secondary bg-white text-dark'"
+                @click="setSalePriceMode('retail')"
+              >
+                <i class="fas fa-user-tag"></i>
+                <span>{{ $t('Retail') }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm fw-bold px-2.5 py-1 d-flex align-items-center gap-1"
+                :class="effectivePriceNature === 'wholesale' ? 'btn-warning text-dark' : 'btn-outline-secondary bg-white text-dark'"
+                @click="setSalePriceMode('wholesale')"
+              >
+                <i class="fas fa-boxes"></i>
+                <span>{{ $t('Wholesale') }}</span>
+              </button>
+            </div>
+            <span
+              v-else
+              class="badge px-2.5 py-1.5 font-monospace shadow-sm"
+              :class="saleNature === 'wholesale' ? 'bg-success text-white' : 'bg-primary text-white'"
+              :title="$t('Controlled by Site Settings -> Sale Nature')"
+            >
+              <i class="fas me-1" :class="saleNature === 'wholesale' ? 'fa-warehouse' : 'fa-shopping-bag'"></i>
+              {{ saleNature === 'wholesale' ? $t('Wholesale Only') : $t('Retail Only') }}
             </span>
           </div>
         </div>
@@ -313,7 +341,7 @@
                   <th style="width: 13%;" v-if="isElectronicsShop">{{ $t('Serial No') }}</th>
                   <th style="width: 14%;" v-if="isElectronicsShop">{{ $t('Warranty') }}</th>
                   <th :style="{ width: isElectronicsShop ? '8%' : '11%' }" class="text-center">{{ $t('Qty') }}</th>
-                  <th :style="{ width: isElectronicsShop ? '13%' : '15%' }" class="text-end">{{ $t('Price') }}</th>
+                  <th :style="{ width: isElectronicsShop ? '13%' : '15%' }" class="text-end" style="min-width: 112px;">{{ $t('Price') }}</th>
                   <th :style="{ width: isElectronicsShop ? '11%' : '13%' }" class="text-end">{{ $t('Total') }}</th>
                   <th :style="{ width: isElectronicsShop ? '5%' : '5%' }" class="text-center">{{ $t('Act') }}</th>
                 </tr>
@@ -402,8 +430,29 @@
                       <div v-if="!cItem.rate || Number(cItem.rate) <= 0" class="text-danger fw-bold mt-0.5 text-nowrap" style="font-size: 9.5px;">
                         <i class="fas fa-exclamation-circle me-0.5"></i>{{ $locale === 'bn' ? 'মূল্য নির্ধারণ করুন' : 'Set Price' }}
                       </div>
-                      <span v-else class="badge mt-0.5" :class="effectivePriceNature === 'wholesale' ? 'bg-primary bg-opacity-10 text-primary border border-primary' : 'bg-secondary bg-opacity-10 text-secondary border border-secondary'" style="font-size: 9px;" :title="effectivePriceNature === 'wholesale' ? 'Wholesale Price applied' : 'Retail Price applied'">
-                        {{ effectivePriceNature === 'wholesale' ? $t('Wholesale') : $t('Retail') }}
+                      <!-- Per-item Retail / Wholesale Switch when Sale Nature is 'both' -->
+                      <div v-if="saleNature === 'both'" class="btn-group btn-group-xs mt-1 shadow-xs" role="group" :title="$t('Switch price between Retail & Wholesale for this item')">
+                        <button
+                          type="button"
+                          class="btn py-0 px-1.5 fw-bold border"
+                          style="font-size: 9.5px; line-height: 1.4;"
+                          :class="getCartItemPriceNature(cItem) === 'retail' ? 'btn-primary text-white border-primary' : 'btn-light text-muted'"
+                          @click="setCartItemPriceNature(cItem, 'retail')"
+                        >
+                          {{ $t('Retail') }}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn py-0 px-1.5 fw-bold border"
+                          style="font-size: 9.5px; line-height: 1.4;"
+                          :class="getCartItemPriceNature(cItem) === 'wholesale' ? 'btn-warning text-dark border-warning' : 'btn-light text-muted'"
+                          @click="setCartItemPriceNature(cItem, 'wholesale')"
+                        >
+                          {{ $t('Wholesale') }}
+                        </button>
+                      </div>
+                      <span v-else-if="cItem.rate && Number(cItem.rate) > 0" class="badge mt-0.5" :class="saleNature === 'wholesale' ? 'bg-primary bg-opacity-10 text-primary border border-primary' : 'bg-secondary bg-opacity-10 text-secondary border border-secondary'" style="font-size: 9px;" :title="saleNature === 'wholesale' ? 'Wholesale Price applied' : 'Retail Price applied'">
+                        {{ saleNature === 'wholesale' ? $t('Wholesale') : $t('Retail') }}
                       </span>
                     </div>
                   </td>
@@ -549,6 +598,75 @@
                     {{ $t('Tk.') }} {{ $bnNum('0.00') }}
                   </div>
                 </div>
+              </div>
+
+              <!-- 🔄 Return Credit / Exchange Adjustment Section -->
+              <div class="py-1 px-2 my-1 rounded border bg-white">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                  <span class="small fw-bold text-success d-flex align-items-center gap-1" style="font-size: 11px;">
+                    <i class="fas fa-exchange-alt"></i> {{ $t('Return Credit Adjust') }}:
+                  </span>
+                  <span v-if="appliedReturnCredit > 0" class="font-monospace fw-bold text-success small" style="font-size: 11px;">
+                    - {{ $t('Tk.') }} {{ $bnNum(formatPrice(appliedReturnCredit)) }}
+                  </span>
+                </div>
+                <div class="input-group input-group-sm mb-1">
+                  <input
+                    type="text"
+                    class="form-control font-monospace py-0 px-2"
+                    style="height: 26px; font-size: 11px;"
+                    v-model="returnLookupTerm"
+                    @keyup.enter="lookupReturnSlip()"
+                    :placeholder="$t('Return Slip # (e.g. SR-...)')"
+                  >
+                  <button type="button" class="btn btn-outline-success btn-xs px-2 fw-bold" @click="lookupReturnSlip()" :disabled="returnLookupLoading" style="font-size: 11px;">
+                    <i class="fas fa-plus" v-if="!returnLookupLoading"></i>
+                    <i class="fas fa-spinner fa-spin" v-else></i>
+                    {{ $t('Apply') }}
+                  </button>
+                </div>
+
+                <!-- Quick Available Return Credits for Selected Client -->
+                <div v-if="unattachedClientReturns.length > 0" class="d-flex flex-wrap gap-1 mb-1">
+                  <button
+                    v-for="ret in unattachedClientReturns"
+                    :key="'avail_' + ret.id"
+                    type="button"
+                    class="btn btn-xs btn-outline-success py-0 px-1 font-monospace"
+                    style="font-size: 10px;"
+                    @click="attachReturnCredit(ret)"
+                    :title="$t('Click to apply this return credit')"
+                  >
+                    + {{ ret.return_no }} (৳{{ $bnNum(formatPrice(ret.remaining_credit)) }})
+                  </button>
+                </div>
+
+                <!-- Attached Return Credits -->
+                <div v-if="selectedReturnCredits.length > 0" class="d-flex flex-column gap-1">
+                  <div
+                    v-for="(rc, rcIdx) in selectedReturnCredits"
+                    :key="'sel_' + rc.sales_return_id"
+                    class="d-flex justify-content-between align-items-center bg-success bg-opacity-10 border border-success rounded px-2 py-0"
+                    style="font-size: 11px; min-height: 24px;"
+                  >
+                    <span class="font-monospace fw-bold text-dark">
+                      {{ rc.return_no }}
+                      <small class="text-muted">({{ $t('Avail') }}: ৳{{ $bnNum(formatPrice(rc.remaining_credit)) }})</small>
+                    </span>
+                    <button type="button" class="btn btn-link btn-xs text-danger p-0 ms-2" @click="removeReturnCredit(rcIdx)" :title="$t('Remove')">
+                      <i class="fas fa-times"></i>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="appliedReturnCredit > 0" class="d-flex justify-content-between align-items-center pt-1 small border-top">
+                <span class="text-muted">{{ $t('Bill Total') }}:</span>
+                <span class="font-monospace fw-semibold">{{ $t('Tk.') }} {{ $bnNum(formatPrice(grossPayable)) }}</span>
+              </div>
+              <div v-if="appliedReturnCredit > 0" class="d-flex justify-content-between align-items-center small text-success fw-bold">
+                <span>{{ $t('Less: Return Credit') }}:</span>
+                <span class="font-monospace">- {{ $t('Tk.') }} {{ $bnNum(formatPrice(appliedReturnCredit)) }}</span>
               </div>
 
               <div class="d-flex justify-content-between align-items-center pt-2">
@@ -756,12 +874,32 @@
                     <div v-if="modalSelection.discount_amount > 0">
                       <small class="text-muted text-decoration-line-through me-1">{{ $t('Tk.') }} {{ $bnNum(formatPrice(modalSelection.base_rate)) }}</small>
                     </div>
-                    <span class="small font-monospace">
-                      <span class="badge me-1" :class="effectivePriceNature === 'wholesale' ? 'bg-primary' : 'bg-secondary'" style="font-size: 10px;">
-                        {{ effectivePriceNature === 'wholesale' ? $t('Wholesale Price:') : $t('Retail Price:') }}
+                    <div class="d-flex align-items-center justify-content-end gap-2">
+                      <div v-if="saleNature === 'both'" class="btn-group btn-group-xs" role="group">
+                        <button
+                          type="button"
+                          class="btn py-0 px-1.5 fw-bold border"
+                          style="font-size: 10px;"
+                          :class="(modalSelection.price_nature || effectivePriceNature) === 'retail' ? 'btn-primary text-white border-primary' : 'btn-light text-muted'"
+                          @click="setModalPriceNature('retail')"
+                        >
+                          {{ $t('Retail') }}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn py-0 px-1.5 fw-bold border"
+                          style="font-size: 10px;"
+                          :class="(modalSelection.price_nature || effectivePriceNature) === 'wholesale' ? 'btn-warning text-dark border-warning' : 'btn-light text-muted'"
+                          @click="setModalPriceNature('wholesale')"
+                        >
+                          {{ $t('Wholesale') }}
+                        </button>
+                      </div>
+                      <span v-else class="badge me-1" :class="saleNature === 'wholesale' ? 'bg-primary' : 'bg-secondary'" style="font-size: 10px;">
+                        {{ saleNature === 'wholesale' ? $t('Wholesale Price:') : $t('Retail Price:') }}
                       </span>
-                      <strong class="text-success">{{ $t('Tk.') }} {{ $bnNum(formatPrice(modalSelection.rate)) }}</strong>
-                    </span>
+                      <strong class="text-success font-monospace">{{ $t('Tk.') }} {{ $bnNum(formatPrice(modalSelection.rate)) }}</strong>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1149,20 +1287,28 @@
             <span>+ Tk. {{ formatPrice(completedInvoice.vat) }}</span>
           </div>
           <div style="display: flex; justify-content: space-between; font-weight: bold; font-size: 12px; margin-top: 4px; border-top: 1px dashed #000; padding-top: 3px;">
-            <span>NET PAYABLE:</span>
+            <span>BILL TOTAL:</span>
             <span>Tk. {{ formatPrice(completedInvoice.amount) }}</span>
+          </div>
+          <div style="display: flex; justify-content: space-between;" v-if="completedInvoice.return_adjusted_amount > 0">
+            <span>Return Credit Adjusted:</span>
+            <span>- Tk. {{ formatPrice(completedInvoice.return_adjusted_amount) }}</span>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-weight: bold;" v-if="completedInvoice.return_adjusted_amount > 0">
+            <span>NET PAYABLE:</span>
+            <span>Tk. {{ formatPrice(Math.max(0, completedInvoice.amount - completedInvoice.return_adjusted_amount)) }}</span>
           </div>
           <div style="display: flex; justify-content: space-between;">
             <span>Paid Amount:</span>
             <span>Tk. {{ formatPrice(completedInvoice.paid_amount) }}</span>
           </div>
-          <div style="display: flex; justify-content: space-between;" v-if="(completedInvoice.paid_amount - completedInvoice.amount) > 0">
+          <div style="display: flex; justify-content: space-between;" v-if="(completedInvoice.paid_amount - Math.max(0, completedInvoice.amount - (completedInvoice.return_adjusted_amount || 0))) > 0">
             <span>Change / Return:</span>
-            <span>Tk. {{ formatPrice(completedInvoice.paid_amount - completedInvoice.amount) }}</span>
+            <span>Tk. {{ formatPrice(completedInvoice.paid_amount - Math.max(0, completedInvoice.amount - (completedInvoice.return_adjusted_amount || 0))) }}</span>
           </div>
-          <div style="display: flex; justify-content: space-between;" v-if="(completedInvoice.amount - completedInvoice.paid_amount) > 0">
+          <div style="display: flex; justify-content: space-between;" v-if="(Math.max(0, completedInvoice.amount - (completedInvoice.return_adjusted_amount || 0)) - completedInvoice.paid_amount) > 0">
             <span style="font-weight: bold; color: red;">Balance Due:</span>
-            <span style="font-weight: bold;">Tk. {{ formatPrice(completedInvoice.amount - completedInvoice.paid_amount) }}</span>
+            <span style="font-weight: bold;">Tk. {{ formatPrice(Math.max(0, completedInvoice.amount - (completedInvoice.return_adjusted_amount || 0)) - completedInvoice.paid_amount) }}</span>
           </div>
 
           <!-- ⭐️ Customer Loyalty Points in Receipt -->
@@ -1471,6 +1617,7 @@ export default {
         size_id: null,
         serial_no: '',
         qty: 1,
+        price_nature: 'retail',
         base_rate: 0,
         discount_amount: 0,
         discount_title: '',
@@ -1513,6 +1660,10 @@ export default {
       mbanking_type: '',
       trxid: '',
       paid_amount: 0,
+      returnLookupTerm: '',
+      returnLookupLoading: false,
+      availableClientReturns: [],
+      selectedReturnCredits: [],
 
       // 📜 Terms & Conditions State
       invoiceTerms: [],
@@ -1585,7 +1736,11 @@ export default {
     },
     cartSubtotal() {
       return this.cart.reduce((sum, i) => {
-        const base = floatval(i.base_rate) > 0 ? floatval(i.base_rate) : floatval(i.rate);
+        const rate = floatval(i.rate || 0);
+        const discAmt = floatval(i.discount_amount || 0);
+        const base = discAmt > 0
+          ? (floatval(i.base_rate) > 0 ? floatval(i.base_rate) : (rate + discAmt))
+          : rate;
         return sum + (floatval(i.qty) * base);
       }, 0);
     },
@@ -1603,9 +1758,45 @@ export default {
     totalDiscount() {
       return floatval(this.discount) + this.pointsDiscountAmount;
     },
-    netPayable() {
+    grossPayable() {
       const net = (this.cartSubtotal - this.totalDiscount) + floatval(this.vat);
       return Math.max(0, net);
+    },
+    appliedReturnCredit() {
+      let remBill = this.grossPayable;
+      let totalApplied = 0;
+      for (const rc of (this.selectedReturnCredits || [])) {
+        if (remBill <= 0) break;
+        const maxAvail = floatval(rc.remaining_credit);
+        const take = Math.min(maxAvail, remBill);
+        totalApplied += take;
+        remBill -= take;
+      }
+      return Math.max(0, Math.round(totalApplied * 100) / 100);
+    },
+    returnAllocationsPayload() {
+      let remBill = this.grossPayable;
+      const list = [];
+      for (const rc of (this.selectedReturnCredits || [])) {
+        if (remBill <= 0.01) break;
+        const maxAvail = floatval(rc.remaining_credit);
+        const take = Math.round(Math.min(maxAvail, remBill) * 100) / 100;
+        if (take > 0) {
+          list.push({
+            sales_return_id: rc.sales_return_id || rc.id,
+            amount: take,
+          });
+          remBill -= take;
+        }
+      }
+      return list;
+    },
+    unattachedClientReturns() {
+      const selectedIds = new Set((this.selectedReturnCredits || []).map(r => Number(r.sales_return_id || r.id)));
+      return (this.availableClientReturns || []).filter(r => !selectedIds.has(Number(r.id)) && floatval(r.remaining_credit) > 0);
+    },
+    netPayable() {
+      return Math.max(0, Math.round((this.grossPayable - this.appliedReturnCredit) * 100) / 100);
     },
     changeAmount() {
       return floatval(this.paid_amount) - this.netPayable;
@@ -1674,6 +1865,9 @@ export default {
       if (l === 'layout3' || l === '3' || l === 'compact') return 'layout3';
       return 'layout1';
     },
+    saleNature() {
+      return (this.$root.site?.sale_nature || 'both').toLowerCase();
+    },
     effectivePriceNature() {
       return this.getEffectivePriceNature();
     },
@@ -1698,6 +1892,9 @@ export default {
       handler(site) {
         if (site && site.default_vat !== undefined && site.default_vat !== null) {
           this.initVatFromSettings();
+        }
+        if (site && site.sale_nature) {
+          this.recalculateCartPrices();
         }
       }
     },
@@ -1763,9 +1960,6 @@ export default {
           this.posHelpContent = res.data?.description || '';
         });
       }
-    },
-    formatPrice(val) {
-      return floatval(val).toFixed(2);
     },
     printPOSInvoice() {
       if (!this.completedInvoice) return;
@@ -1993,14 +2187,19 @@ export default {
       const { finalRate } = this.calculateItemDiscount(item, basePrice, priceNature);
       return finalRate;
     },
-    recalculateCartPrices() {
+    recalculateCartPrices(resetItemModes = false) {
       if (!this.cart || this.cart.length === 0) return;
 
       this.cart.forEach(cItem => {
+        if (resetItemModes || !cItem.price_nature || this.saleNature !== 'both') {
+          cItem.price_nature = this.effectivePriceNature;
+        }
+        const itemNature = this.getCartItemPriceNature(cItem);
         const itemObj = cItem.item_object || { id: cItem.item_id, category_id: cItem.category_id, retail_price: cItem.retail_price, wholesale_price: cItem.wholesale_price, item_prices: cItem.item_prices };
-        const { basePrice, priceNature } = this.resolveItemPrice(itemObj, cItem.color_id, cItem.size_id);
+        const { basePrice, priceNature } = this.resolveItemPrice(itemObj, cItem.color_id, cItem.size_id, itemNature);
         const { discountAmount, finalRate, discountTitle, discountDisplay } = this.calculateItemDiscount(itemObj, basePrice, priceNature);
 
+        cItem.price_nature = priceNature;
         cItem.base_rate = basePrice;
         cItem.discount_amount = discountAmount;
         cItem.discount_title = discountTitle || '';
@@ -2013,6 +2212,51 @@ export default {
       if (this.is_vat_applicable && floatval(this.vat_percent) > 0) {
         this.calculateVatAmount();
       }
+    },
+    getCartItemPriceNature(cItem) {
+      if (this.saleNature !== 'both') return this.saleNature;
+      const nature = (cItem?.price_nature || this.effectivePriceNature || 'retail').toLowerCase();
+      return nature === 'wholesale' ? 'wholesale' : 'retail';
+    },
+    async setCartItemPriceNature(cItem, targetNature) {
+      if (this.saleNature !== 'both' || !cItem) return;
+      const nextNature = targetNature === 'wholesale' ? 'wholesale' : 'retail';
+      cItem.price_nature = nextNature;
+
+      let itemObj = cItem.item_object;
+      if (!itemObj && cItem.item_id) {
+        try {
+          const res = await axios.get(`item/${cItem.item_id}`);
+          if (res.data) {
+            itemObj = res.data;
+            cItem.item_object = itemObj;
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      }
+      itemObj = itemObj || { id: cItem.item_id, category_id: cItem.category_id, retail_price: cItem.retail_price, wholesale_price: cItem.wholesale_price, item_prices: cItem.item_prices };
+
+      const { basePrice, priceNature } = this.resolveItemPrice(itemObj, cItem.color_id, cItem.size_id, nextNature);
+      const { discountAmount, finalRate, discountTitle, discountDisplay } = this.calculateItemDiscount(itemObj, basePrice, priceNature);
+
+      cItem.price_nature = priceNature;
+      cItem.base_rate = basePrice;
+      cItem.discount_amount = discountAmount;
+      cItem.discount_title = discountTitle || '';
+      cItem.discount_display = discountDisplay || '';
+      cItem.rate = finalRate;
+
+      this.syncCartDiscount();
+      if (this.is_vat_applicable && floatval(this.vat_percent) > 0) {
+        this.calculateVatAmount();
+      }
+      this._saveTerminalsToStorage();
+    },
+    setModalPriceNature(targetNature) {
+      if (this.saleNature !== 'both') return;
+      this.modalSelection.price_nature = targetNature === 'wholesale' ? 'wholesale' : 'retail';
+      this.onVariantChange(false);
     },
     onCustomerSearchInput() {
       const term = (this.customerSearchTerm || '').trim();
@@ -2054,16 +2298,87 @@ export default {
       this.customerSearchResults = [];
       this.selectedCustomerIndex = -1;
       this.showNewClientForm = false;
-      this.recalculateCartPrices();
-      this.$toast(`${this.$t('Customer selected:')} ${cust.name} (${cust.customer_type === 'wholesale' ? this.$t('Wholesale') : this.$t('Retail')})`, 'success');
+      this.availableClientReturns = Array.isArray(cust.unsettled_returns) ? cust.unsettled_returns : [];
+      if (!cust.unsettled_returns && cust.id) {
+        axios.get(`getclientreturncredits/${cust.id}`).then(r => {
+          this.availableClientReturns = Array.isArray(r.data) ? r.data : [];
+        }).catch(() => {});
+      }
+      // Remove any return credits belonging to a different non-walk-in customer
+      this.selectedReturnCredits = (this.selectedReturnCredits || []).filter(rc => !rc.client_id || Number(rc.client_id) === Number(cust.id) || (rc.client && rc.client.mobile === '00000000000'));
+      this.recalculateCartPrices(true);
+      const activeMode = this.effectivePriceNature === 'wholesale' ? this.$t('Wholesale') : this.$t('Retail');
+      this.$toast(`${this.$t('Customer selected:')} ${cust.name} (${activeMode})`, 'success');
+    },
+    lookupReturnSlip(explicitTerm = null, autoAttach = true) {
+      const term = (explicitTerm !== null ? explicitTerm : this.returnLookupTerm || '').trim();
+      if (!term) return;
+      this.returnLookupLoading = true;
+      axios.get('pos/return-credit', { params: { term } })
+        .then(res => {
+          this.returnLookupLoading = false;
+          const rc = res.data?.return_credit;
+          if (!rc) {
+            this.$toast('কোনো অব্যবহৃত রিটার্ন ক্রেডিট পাওয়া যায়নি।', 'warning');
+            return;
+          }
+          if (rc.client && rc.client.id && !this.client.id && rc.client.mobile !== '00000000000') {
+            this.selectCustomer(rc.client);
+          }
+          if (autoAttach) {
+            this.attachReturnCredit(rc);
+          }
+          this.returnLookupTerm = '';
+        })
+        .catch(() => {
+          this.returnLookupLoading = false;
+          this.$toast('রিটার্ন স্লিপ যাচাই করা যায়নি।', 'danger');
+        });
+    },
+    attachReturnCredit(rc) {
+      if (!rc) return;
+      const srId = Number(rc.sales_return_id || rc.id);
+      if (!srId) return;
+      const exists = (this.selectedReturnCredits || []).some(r => Number(r.sales_return_id || r.id) === srId);
+      if (exists) {
+        this.$toast(`${rc.return_no} ইতিমধ্যে যুক্ত আছে।`, 'info');
+        return;
+      }
+      if (this.client?.id && rc.client_id && Number(rc.client_id) !== Number(this.client.id)) {
+        const isWalkInSrc = rc.client && rc.client.mobile === '00000000000';
+        if (!isWalkInSrc) {
+          this.$toast(`রিটার্ন স্লিপ ${rc.return_no} অন্য কাস্টমারের!`, 'warning');
+          return;
+        }
+      }
+      this.selectedReturnCredits.push({
+        sales_return_id: srId,
+        id: srId,
+        return_no: rc.return_no,
+        return_date: rc.return_date,
+        invoice_no: rc.invoice_no,
+        client_id: rc.client_id,
+        client: rc.client || null,
+        remaining_credit: floatval(rc.remaining_credit),
+      });
+      this.$toast(`রিটার্ন ক্রেডিট ${rc.return_no} (৳${this.formatPrice(rc.remaining_credit)}) যুক্ত হয়েছে।`, 'success');
+    },
+    removeReturnCredit(idx) {
+      this.selectedReturnCredits.splice(idx, 1);
+    },
+    setSalePriceMode(mode) {
+      if (this.saleNature !== 'both') return;
+      const targetMode = mode === 'wholesale' ? 'wholesale' : 'retail';
+      if (!this.client) return;
+      this.client.customer_type = targetMode;
+      this.recalculateCartPrices(true);
+      this.$toast(targetMode === 'wholesale' ? this.$t('Switched to Wholesale Price rate (পাইকারি দর)') : this.$t('Switched to Retail Price rate (খুচরা দর)'), 'info');
     },
     toggleCustomerPriceType() {
-      if (!this.client) return;
+      if (this.saleNature !== 'both' || !this.client) return;
       const currentType = (this.client.customer_type || 'retail').toLowerCase();
       const newType = currentType === 'wholesale' ? 'retail' : 'wholesale';
-      this.client.customer_type = newType;
-      this.recalculateCartPrices();
-      this.$toast(newType === 'wholesale' ? this.$t('Switched to Wholesale Price rate (পাইকারি দর)') : this.$t('Switched to Retail Price rate (খুচরা দর)'), 'info');
+      this.setSalePriceMode(newType);
     },
     searchCustomer() {
       const term = (this.customerSearchTerm || this.client.mobile || '').trim();
@@ -2076,14 +2391,17 @@ export default {
             this.customerSearchResults = [];
             this.selectedCustomerIndex = -1;
             this.showNewClientForm = false;
-            this.recalculateCartPrices();
-            this.$toast(`Client found: ${res.data.name} (${res.data.customer_type === 'wholesale' ? 'Wholesale' : 'Retail'})`, 'success');
+            this.availableClientReturns = Array.isArray(res.data.unsettled_returns) ? res.data.unsettled_returns : [];
+            this.selectedReturnCredits = (this.selectedReturnCredits || []).filter(rc => !rc.client_id || Number(rc.client_id) === Number(res.data.id) || (rc.client && rc.client.mobile === '00000000000'));
+            this.recalculateCartPrices(true);
+            const activeMode = this.effectivePriceNature === 'wholesale' ? 'Wholesale' : 'Retail';
+            this.$toast(`Client found: ${res.data.name} (${activeMode})`, 'success');
           } else {
             this.customerSearchResults = [];
             this.showNewClientForm = true;
             this.newClient.mobile = /^\d+$/.test(term) ? term : '';
             this.newClient.name = !/^\d+$/.test(term) ? term : '';
-            this.newClient.customer_type = 'retail';
+            this.newClient.customer_type = this.saleNature === 'wholesale' ? 'wholesale' : 'retail';
             this.newClient.address = '';
             this.$toast('Client not found. Register a new client.', 'info');
             this.$nextTick(() => {
@@ -2114,8 +2432,10 @@ export default {
       this.customerSearchResults = [];
       this.selectedCustomerIndex = -1;
       this.showNewClientForm = false;
+      this.availableClientReturns = [];
+      this.selectedReturnCredits = [];
       this.newClient = { name: '', mobile: '', customer_type: 'retail', address: '' };
-      this.recalculateCartPrices();
+      this.recalculateCartPrices(true);
       this.$nextTick(() => {
         this.$refs.clientSearchInput?.focus();
       });
@@ -2144,7 +2464,7 @@ export default {
         if (res.data) {
           this.client = res.data;
           this.showNewClientForm = false;
-          this.recalculateCartPrices();
+          this.recalculateCartPrices(true);
           this.$toast(`Client "${res.data.name}" registered successfully`, 'success');
         }
       }).catch(err => {
@@ -2347,6 +2667,7 @@ export default {
           size_title: sizeTitle,
           serial_no: scannedSerial || '',
           qty: 1,
+          price_nature: priceNature,
           base_rate: basePrice,
           discount_amount: discountAmount,
           discount_title: discountTitle || '',
@@ -2509,14 +2830,15 @@ export default {
     onCartItemRateChange(cItem) {
       if (!cItem) return;
       const currentRate = floatval(cItem.rate);
-      const baseRate = floatval(cItem.base_rate);
-      if (baseRate > 0) {
-        cItem.discount_amount = Math.max(0, Number((baseRate - currentRate).toFixed(2)));
-      } else {
-        cItem.base_rate = currentRate;
-        cItem.discount_amount = 0;
-      }
+      cItem.rate = currentRate;
+      cItem.base_rate = currentRate;
+      cItem.discount_amount = 0;
+      cItem.discount_title = '';
+      cItem.discount_display = '';
       this.syncCartDiscount();
+      if (this.is_vat_applicable && floatval(this.vat_percent) > 0) {
+        this.calculateVatAmount();
+      }
     },
     syncCartDiscount() {
       const itemsDiscountTotal = this.cart.reduce((sum, item) => {
@@ -2635,6 +2957,7 @@ export default {
           size_id: cartItem.size_id !== undefined ? cartItem.size_id : null,
           serial_no: cartItem.serial_no || '',
           qty: floatval(cartItem.qty) || 1,
+          price_nature: this.getCartItemPriceNature(cartItem),
           base_rate: floatval(cartItem.base_rate) || 0,
           discount_amount: floatval(cartItem.discount_amount) || 0,
           discount_title: cartItem.discount_title || '',
@@ -2708,6 +3031,7 @@ export default {
           size_id: defaultSizeId,
           serial_no: initialSerialNo,
           qty: initialQty,
+          price_nature: priceNature,
           base_rate: basePrice,
           discount_amount: discountAmount,
           discount_title: discountTitle || '',
@@ -2772,9 +3096,13 @@ export default {
 
       if (!keepCurrentRate) {
         // Price and discount lookup
-        const { basePrice, priceNature } = this.resolveItemPrice(this.activeItem, this.modalSelection.color_id, this.modalSelection.size_id);
+        const requestedNature = this.saleNature === 'both'
+          ? (this.modalSelection.price_nature || this.effectivePriceNature)
+          : this.saleNature;
+        const { basePrice, priceNature } = this.resolveItemPrice(this.activeItem, this.modalSelection.color_id, this.modalSelection.size_id, requestedNature);
         const { discountAmount, finalRate, discountTitle, discountDisplay } = this.calculateItemDiscount(this.activeItem, basePrice, priceNature);
 
+        this.modalSelection.price_nature = priceNature;
         this.modalSelection.base_rate = basePrice;
         this.modalSelection.discount_amount = discountAmount;
         this.modalSelection.discount_title = discountTitle || '';
@@ -2881,6 +3209,9 @@ export default {
       if (this.editingCartIndex !== null && this.cart[this.editingCartIndex]) {
         const cItem = this.cart[this.editingCartIndex];
         const finalQty = this.serialTags.length > 0 ? this.serialTags.length : (this.modalSelection.qty || 1);
+        const finalRate = floatval(this.modalSelection.rate || 0);
+        const origBase = floatval(this.modalSelection.base_rate || 0);
+        const origDiscAmt = floatval(this.modalSelection.discount_amount || 0);
 
         cItem.color_id = this.modalSelection.color_id;
         cItem.color_title = colorObj ? colorObj.title : null;
@@ -2888,11 +3219,23 @@ export default {
         cItem.size_title = sizeObj ? sizeObj.title : null;
         cItem.serial_no = this.modalSelection.serial_no || '';
         cItem.qty = finalQty;
-        cItem.base_rate = this.modalSelection.base_rate || 0;
-        cItem.discount_amount = this.modalSelection.discount_amount || 0;
-        cItem.discount_title = this.modalSelection.discount_title || '';
-        cItem.discount_display = this.modalSelection.discount_display || '';
-        cItem.rate = this.modalSelection.rate || 0;
+        cItem.price_nature = this.saleNature === 'both'
+          ? (this.modalSelection.price_nature || this.effectivePriceNature)
+          : this.saleNature;
+        cItem.rate = finalRate;
+
+        if (origDiscAmt > 0 && finalRate === (origBase - origDiscAmt)) {
+          cItem.base_rate = origBase;
+          cItem.discount_amount = origDiscAmt;
+          cItem.discount_title = this.modalSelection.discount_title || '';
+          cItem.discount_display = this.modalSelection.discount_display || '';
+        } else {
+          cItem.base_rate = finalRate;
+          cItem.discount_amount = 0;
+          cItem.discount_title = '';
+          cItem.discount_display = '';
+        }
+
         cItem.available_stock = this.modalSelection.available_stock;
         cItem.has_warranty = !!(this.modalSelection.has_warranty || (this.modalSelection.warranty_type && this.modalSelection.warranty_type !== 'none'));
         cItem.warranty_type = this.modalSelection.warranty_type || 'none';
@@ -2900,6 +3243,9 @@ export default {
         cItem.warranty_duration = this.modalSelection.warranty_duration || null;
 
         this.syncCartDiscount();
+        if (this.is_vat_applicable && floatval(this.vat_percent) > 0) {
+          this.calculateVatAmount();
+        }
         this.closeItemModal();
         this.$toast(
           this.$locale === 'bn' ? `"${this.activeItem.title}" আপডেট করা হয়েছে` : `"${this.activeItem.title}" updated`,
@@ -2917,6 +3263,14 @@ export default {
 
       if (existingCartIndex > -1) {
         const existing = this.cart[existingCartIndex];
+        const finalRate = floatval(this.modalSelection.rate || 0);
+        if (finalRate > 0 && finalRate !== floatval(existing.rate)) {
+          existing.rate = finalRate;
+          existing.base_rate = finalRate;
+          existing.discount_amount = 0;
+          existing.discount_title = '';
+          existing.discount_display = '';
+        }
         if (this.modalSelection.serial_no) {
           const existingSerials = (existing.serial_no || '').split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
           const newSerials = (this.modalSelection.serial_no || '').split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
@@ -2946,6 +3300,21 @@ export default {
         }
       } else {
         const finalQty = this.serialTags.length > 0 ? this.serialTags.length : (this.modalSelection.qty || 1);
+        const finalRate = floatval(this.modalSelection.rate || 0);
+        const origBase = floatval(this.modalSelection.base_rate || 0);
+        const origDiscAmt = floatval(this.modalSelection.discount_amount || 0);
+        let finalBaseRate = finalRate;
+        let finalDiscAmt = 0;
+        let finalDiscTitle = '';
+        let finalDiscDisplay = '';
+
+        if (origDiscAmt > 0 && finalRate === (origBase - origDiscAmt)) {
+          finalBaseRate = origBase;
+          finalDiscAmt = origDiscAmt;
+          finalDiscTitle = this.modalSelection.discount_title || '';
+          finalDiscDisplay = this.modalSelection.discount_display || '';
+        }
+
         this.cart.push({
           item_id: this.activeItem.id,
           item_object: this.activeItem,
@@ -2958,11 +3327,14 @@ export default {
           size_title: sizeObj ? sizeObj.title : null,
           serial_no: this.modalSelection.serial_no || '',
           qty: finalQty,
-          base_rate: this.modalSelection.base_rate || 0,
-          discount_amount: this.modalSelection.discount_amount || 0,
-          discount_title: this.modalSelection.discount_title || '',
-          discount_display: this.modalSelection.discount_display || '',
-          rate: this.modalSelection.rate || 0,
+          price_nature: this.saleNature === 'both'
+            ? (this.modalSelection.price_nature || this.effectivePriceNature)
+            : this.saleNature,
+          base_rate: finalBaseRate,
+          discount_amount: finalDiscAmt,
+          discount_title: finalDiscTitle,
+          discount_display: finalDiscDisplay,
+          rate: finalRate,
           available_stock: this.modalSelection.available_stock,
           has_warranty: !!(this.modalSelection.has_warranty || (this.modalSelection.warranty_type && this.modalSelection.warranty_type !== 'none')),
           default_warranty_type: this.modalSelection.grn_warranty_type || 'none',
@@ -2974,6 +3346,9 @@ export default {
       }
 
       this.syncCartDiscount();
+      if (this.is_vat_applicable && floatval(this.vat_percent) > 0) {
+        this.calculateVatAmount();
+      }
       this.closeItemModal();
       this.$toast('Item added to cart', 'success');
 
@@ -3018,10 +3393,10 @@ export default {
         return;
       }
 
-      // 2. Walk-in customer validation: Paid amount cannot be 0
+      // 2. Walk-in customer validation: Total paid + return credit cannot be 0 if bill > 0
       const isWalkIn = !this.client.id || this.client.mobile === '00000000000' || this.client.name === 'Walk-in Customer';
       const paidVal = floatval(this.paid_amount);
-      if (isWalkIn && paidVal <= 0) {
+      if (isWalkIn && (paidVal + this.appliedReturnCredit) <= 0 && this.grossPayable > 0) {
         this.$toast('Walk-in কাস্টমারের জন্য Paid Amount ০ রাখা যাবে না! অনুগ্রহ করে পেমেন্ট দিন অথবা কাস্টমার রেজিস্টার/সিলেক্ট করুন।', 'warning');
         return;
       }
@@ -3047,6 +3422,7 @@ export default {
         mbanking_type: this.mbanking_type,
         trxid: this.trxid,
         paid_amount: this.paid_amount,
+        return_adjustments: this.returnAllocationsPayload,
         terms_conditions: termsPayload,
       };
 
@@ -3101,6 +3477,9 @@ export default {
       this.points_to_redeem = 0;
       this.initVatFromSettings();
       this.paid_amount = 0;
+      this.returnLookupTerm = '';
+      this.availableClientReturns = [];
+      this.selectedReturnCredits = [];
       this.trxid = '';
       this.payment_method = 'Cash';
       this.searchTerm = '';
@@ -3334,6 +3713,8 @@ export default {
         mbanking_type: this.mbanking_type,
         trxid: this.trxid,
         paid_amount: this.paid_amount,
+        availableClientReturns: JSON.parse(JSON.stringify(this.availableClientReturns || [])),
+        selectedReturnCredits: JSON.parse(JSON.stringify(this.selectedReturnCredits || [])),
         customerSearchTerm: this.customerSearchTerm,
         invoiceTerms: JSON.parse(JSON.stringify(this.invoiceTerms || [])),
         cartSubtotal: this.cartSubtotal,
@@ -3352,6 +3733,8 @@ export default {
       this.mbanking_type = snap.mbanking_type || '';
       this.trxid = snap.trxid || '';
       this.paid_amount = snap.paid_amount || 0;
+      this.availableClientReturns = snap.availableClientReturns || [];
+      this.selectedReturnCredits = snap.selectedReturnCredits || [];
       this.customerSearchTerm = '';
       this.customerSearchResults = [];
       this.invoiceTerms = snap.invoiceTerms || this.invoiceTerms;
@@ -3409,6 +3792,8 @@ export default {
         mbanking_type: '',
         trxid: '',
         paid_amount: 0,
+        availableClientReturns: [],
+        selectedReturnCredits: [],
         customerSearchTerm: '',
         invoiceTerms: JSON.parse(JSON.stringify(this.rawDefaultTerms || [])).map(item => ({
           id: item.id,
@@ -3483,6 +3868,9 @@ export default {
           this.selectCustomer(res.data);
         }
       });
+    }
+    if (this.$route.query.return_no) {
+      this.lookupReturnSlip(this.$route.query.return_no, true);
     }
   },
   beforeUnmount() {

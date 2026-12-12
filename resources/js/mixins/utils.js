@@ -19,6 +19,24 @@ export default {
         },
 
         /**
+         * Format numeric amount in Bangladeshi / South Asian comma grouping (e.g. 12,45,349.89).
+         * @param {string|number} val
+         * @returns {string}
+         */
+        formatPrice(val) {
+            if (this.$filter && typeof this.$filter.formatBDTNumber === "function") {
+                return this.$filter.formatBDTNumber(val);
+            }
+            const f = parseFloat(val);
+            return isNaN(f)
+                ? "0.00"
+                : f.toLocaleString("en-IN", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                  });
+        },
+
+        /**
          *
          * @param {string} value
          * @param {string} format

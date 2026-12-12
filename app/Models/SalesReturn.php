@@ -67,4 +67,52 @@ class SalesReturn extends BaseModel
     {
         return $this->hasMany(SalesReturnDetail::class, 'sales_return_id', 'id');
     }
+
+    public function adjustments()
+    {
+        return $this->hasMany(SalesReturnAdjustment::class, 'sales_return_id', 'id');
+    }
+
+    protected $appends = ['remaining_credit'];
+
+    public function getRemainingCreditAttribute(): float
+    {
+        $total = floatval($this->total_refund_amount ?? 0);
+        $refunded = floatval($this->refunded_amount ?? 0);
+        $adjusted = floatval($this->adjusted_amount ?? 0);
+        return max(0, round($total - $refunded - $adjusted, 2));
+    }
+
+    public function recalculateSettlement(): void
+    {
+        $refunded = floatval(
+            PaymentDetail::where('reference_type', 'SalesReturn')
+                ->where(function ($q) {
+                    $q->where('reference_id', $this->id);
+                    if (!empty($this->payment_id)) {
+                        $q->orWhere('payment_id', $this->payment_id);
+                    }
+                })
+                ->whereNull('deleted_at')
+                ->whereHas('payment', function ($q) {
+                    $q->whereNull('deleted_at')->where('payment_type', 'Pay');
+                })
+                ->sum('amount')
+        );
+
+        $adjusted = floatval(
+            SalesReturnAdjustment::where('sales_return_id', $this->id)
+                ->whereNull('deleted_at')
+                ->sum('adjusted_amount')
+        );
+
+        $total = floatval($this->total_refund_amount ?? 0);
+        $settled = ($total <= 0) || (($refunded + $adjusted) >= ($total - 0.01));
+
+        $this->update([
+            'refunded_amount' => round($refunded, 2),
+            'adjusted_amount' => round($adjusted, 2),
+            'is_settled'      => $settled ? 1 : 0,
+        ]);
+    }
 }

@@ -57,6 +57,9 @@
                 </div>
               </div>
               <h4 class="fw-bold mb-0 text-success font-monospace">৳ {{ formatPrice(data.amount) }}</h4>
+              <small class="text-info fw-semibold d-block" v-if="parseFloat(data.return_adjusted_amount || 0) > 0">
+                <i class="fas fa-exchange-alt me-1"></i>+ {{ $t('Return Credit Adj:') }} ৳ {{ formatPrice(data.return_adjusted_amount) }}
+              </small>
               <small class="text-muted" v-if="parseFloat(data.discount || 0) > 0">
                 <i class="fas fa-tag me-1 text-warning"></i>{{ $t('Discount') }}: ৳ {{ formatPrice(data.discount) }}
               </small>
@@ -255,6 +258,52 @@
                   <td colspan="2"></td>
                 </tr>
               </tfoot>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 🔄 Sales Return Credit Adjustments Applied With This Payment -->
+      <div class="card border-0 shadow-sm mb-4 border-start border-4 border-success" v-if="data.return_adjustments && data.return_adjustments.length > 0">
+        <div class="card-header bg-white py-3 d-flex align-items-center justify-content-between border-bottom">
+          <div class="d-flex align-items-center gap-2">
+            <div class="section-icon bg-success bg-opacity-10 text-success rounded d-flex align-items-center justify-content-center">
+              <i class="fas fa-exchange-alt"></i>
+            </div>
+            <div>
+              <h6 class="fw-bold mb-0 text-dark">{{ $t('Sales Return Credit Adjustments Applied') }}</h6>
+              <small class="text-muted" style="font-size: 11.5px;">{{ $t('Return credits adjusted against invoice(s) during this transaction') }}</small>
+            </div>
+          </div>
+          <span class="badge bg-success font-monospace fs-6">৳ {{ formatPrice(data.return_adjusted_amount) }}</span>
+        </div>
+        <div class="card-body p-0">
+          <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th class="text-center" style="width: 45px;">#</th>
+                  <th>{{ $t('Return Slip #') }}</th>
+                  <th>{{ $t('Return Date') }}</th>
+                  <th>{{ $t('Applied To Invoice') }}</th>
+                  <th class="text-end">{{ $t('Original Return (৳)') }}</th>
+                  <th class="text-end">{{ $t('Adjusted Amount (৳)') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(adj, aIdx) in data.return_adjustments" :key="adj.id || aIdx">
+                  <td class="text-center font-monospace text-muted">{{ aIdx + 1 }}</td>
+                  <td class="font-monospace fw-bold text-success">{{ adj.return_no }}</td>
+                  <td class="font-monospace small text-muted">{{ adj.return_date || adj.adjustment_date }}</td>
+                  <td class="font-monospace">
+                    <a v-if="adj.invoice_id" :href="'/admin/invoice/bill/' + adj.invoice_id" target="_blank" class="text-primary fw-semibold text-decoration-none">
+                      #{{ adj.invoice_no }}
+                    </a>
+                  </td>
+                  <td class="text-end font-monospace">{{ formatPrice(adj.total_refund_amount) }}</td>
+                  <td class="text-end font-monospace fw-bold text-success">৳ {{ formatPrice(adj.adjusted_amount) }}</td>
+                </tr>
+              </tbody>
             </table>
           </div>
         </div>

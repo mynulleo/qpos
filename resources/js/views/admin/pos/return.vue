@@ -30,6 +30,40 @@
       </div>
 
       <div class="card-body p-4 pt-1">
+        <!-- Last Processed Return Credit / Result Banner -->
+        <div v-if="lastReturnResult" class="alert border-success bg-success bg-opacity-10 shadow-sm mb-4 d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3">
+          <div>
+            <div class="fw-bold text-success fs-6 mb-1">
+              <i class="fas fa-check-circle me-1"></i> {{ $t('Return Processed:') }}
+              <span class="font-monospace text-dark">{{ lastReturnResult.return_no }}</span>
+              <span v-if="lastReturnResult.payslipno" class="badge bg-secondary ms-2 font-monospace">{{ lastReturnResult.payslipno }}</span>
+            </div>
+            <div class="small text-dark">
+              {{ lastReturnResult.message }}
+            </div>
+            <div class="mt-1 d-flex flex-wrap gap-2 font-monospace small" v-if="lastReturnResult.remaining_credit > 0 || lastReturnResult.absorbed_amount > 0">
+              <span class="badge bg-primary" v-if="lastReturnResult.remaining_credit > 0">
+                {{ $t('Available Return Credit:') }} {{ $t('Tk.') }} {{ $bnNum(formatPrice(lastReturnResult.remaining_credit)) }}
+              </span>
+              <span class="badge bg-info text-dark" v-if="lastReturnResult.absorbed_amount > 0">
+                {{ $t('Due Adjusted:') }} {{ $t('Tk.') }} {{ $bnNum(formatPrice(lastReturnResult.absorbed_amount)) }}
+              </span>
+            </div>
+          </div>
+          <div class="d-flex align-items-center gap-2">
+            <router-link
+              v-if="lastReturnResult.remaining_credit > 0"
+              :to="{ path: '/pos', query: { return_no: lastReturnResult.return_no } }"
+              class="btn btn-success fw-bold shadow-sm text-nowrap"
+            >
+              <i class="fas fa-exchange-alt me-1"></i> {{ $t('Proceed to Exchange in POS') }}
+            </router-link>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @click="lastReturnResult = null">
+              {{ $t('Dismiss') }}
+            </button>
+          </div>
+        </div>
+
         <!-- Invoice Search Bar -->
         <div class="row mb-4">
           <div class="col-md-7 mx-auto">
@@ -73,6 +107,9 @@
                 </div>
                 <div class="text-end">
                   <div class="fw-bold text-success font-monospace fs-5">{{ $t('Tk.') }} {{ $bnNum(formatPrice(inv.amount)) }}</div>
+                  <div v-if="inv.invoice_due > 0" class="small fw-bold text-danger font-monospace">
+                    {{ $t('Due') }}: {{ $t('Tk.') }} {{ $bnNum(formatPrice(inv.invoice_due)) }}
+                  </div>
                   <button type="button" class="btn btn-sm btn-primary mt-2 shadow-sm d-inline-flex align-items-center gap-1">
                     <i class="fas fa-arrow-right"></i> {{ $t('Select') }}
                   </button>
@@ -107,6 +144,9 @@
               <div class="col-md-4 text-md-end">
                 <span class="text-muted small d-block">{{ $t('Total Invoice Amount:') }}</span>
                 <span class="fw-bold text-success font-monospace fs-5">{{ $t('Tk.') }} {{ $bnNum(formatPrice(selectedInvoice.amount)) }}</span>
+                <div v-if="selectedInvoice.invoice_due > 0" class="small fw-bold text-danger font-monospace mt-1">
+                  {{ $t('Invoice Due:') }} {{ $t('Tk.') }} {{ $bnNum(formatPrice(selectedInvoice.invoice_due)) }}
+                </div>
               </div>
             </div>
 
@@ -232,8 +272,54 @@
                     </div>
                   </div>
 
-                  <!-- Refund Method -->
-                  <div class="col-md-3">
+                  <!-- Settlement Mode Selector -->
+                  <div class="col-12 mt-2">
+                    <label class="form-label fw-bold small text-muted mb-1">
+                      <i class="fas fa-hand-holding-usd me-1 text-primary"></i>{{ $t('Return Settlement Option:') }}
+                    </label>
+                    <div class="row g-2">
+                      <div class="col-md-4">
+                        <label class="return-reason-card d-flex align-items-center p-2 rounded border cursor-pointer h-100" :class="{ 'active border-success bg-success-subtle': settlement_type === 'credit' }">
+                          <input type="radio" class="form-check-input me-2 mt-0" value="credit" v-model="settlement_type">
+                          <div>
+                            <div class="fw-bold text-success small"><i class="fas fa-exchange-alt me-1"></i> 1. {{ $t('Adjust in New Invoice / Exchange') }}</div>
+                            <small class="text-muted d-block" style="font-size: 11px;">{{ $t('Hold refund as Return Credit for New POS Sale or Payment') }}</small>
+                          </div>
+                        </label>
+                      </div>
+                      <div class="col-md-4">
+                        <label class="return-reason-card d-flex align-items-center p-2 rounded border cursor-pointer h-100" :class="{ 'active border-primary bg-primary-subtle': settlement_type === 'refund' }">
+                          <input type="radio" class="form-check-input me-2 mt-0" value="refund" v-model="settlement_type">
+                          <div>
+                            <div class="fw-bold text-primary small"><i class="fas fa-money-bill-wave me-1"></i> 2. {{ $t('Instant Cash / Bank Refund') }}</div>
+                            <small class="text-muted d-block" style="font-size: 11px;">{{ $t('Refund money immediately via Payment & Cash/Bank') }}</small>
+                          </div>
+                        </label>
+                      </div>
+                      <div class="col-md-4">
+                        <label class="return-reason-card d-flex align-items-center p-2 rounded border h-100"
+                          :class="[
+                            { 'active border-info bg-info-subtle': settlement_type === 'due_adjusted' },
+                            (selectedInvoice && selectedInvoice.invoice_due > 0) ? 'cursor-pointer' : 'opacity-50'
+                          ]">
+                          <input type="radio" class="form-check-input me-2 mt-0" value="due_adjusted" v-model="settlement_type"
+                            :disabled="!selectedInvoice || !(selectedInvoice.invoice_due > 0)">
+                          <div>
+                            <div class="fw-bold text-info small"><i class="fas fa-balance-scale me-1"></i> 3. {{ $t('Adjust Against Invoice Due') }}</div>
+                            <small class="text-muted d-block" style="font-size: 11px;" v-if="selectedInvoice && selectedInvoice.invoice_due > 0">
+                              {{ $t('Reduce invoice due') }} (৳ {{ $bnNum(formatPrice(selectedInvoice.invoice_due)) }})
+                            </small>
+                            <small class="text-muted d-block" style="font-size: 11px;" v-else>
+                              {{ $t('No due on this invoice') }}
+                            </small>
+                          </div>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Refund Method (Only when Instant Refund is chosen) -->
+                  <div class="col-md-3" v-if="settlement_type === 'refund'">
                     <label class="form-label fw-bold small text-muted mb-1">
                       <i class="fas fa-wallet me-1 text-primary"></i>{{ $t('Refund Method') }}</label>
                     <select class="form-select form-select-sm font-monospace fw-bold" v-model="payment_method">
@@ -246,7 +332,7 @@
                   </div>
 
                   <!-- TrxID / Reference No -->
-                  <div class="col-md-3" v-if="payment_method !== 'Cash'">
+                  <div class="col-md-3" v-if="settlement_type === 'refund' && payment_method !== 'Cash'">
                     <label class="form-label fw-bold small text-muted mb-1">
                       <i class="fas fa-hashtag me-1 text-info"></i> {{ $t('TrxID / Reference No') }}
                     </label>
@@ -259,7 +345,7 @@
                   </div>
 
                   <!-- Return Note Textarea -->
-                  <div :class="payment_method !== 'Cash' ? 'col-md-6' : 'col-md-9'">
+                  <div :class="settlement_type === 'refund' ? (payment_method !== 'Cash' ? 'col-md-6' : 'col-md-9') : 'col-12'">
                     <label class="form-label fw-bold small text-muted mb-1">
                       <i class="fas fa-comment-alt me-1 text-secondary"></i>{{ $t('Return Note / Remarks') }}</label>
                     <textarea
@@ -283,9 +369,11 @@
                 <button type="button" class="btn btn-outline-secondary px-4 fw-bold" @click="selectedInvoice = null">
                   <i class="fas fa-times me-1"></i> {{ $t('Cancel') }}
                 </button>
-                <button type="button" class="btn btn-danger px-4 py-2 fw-bold shadow-sm d-flex align-items-center gap-2" @click="submitReturn" :disabled="totalRefundAmount <= 0 || isSubmitting">
+                <button type="button" class="btn px-4 py-2 fw-bold shadow-sm d-flex align-items-center gap-2"
+                  :class="settlement_type === 'credit' ? 'btn-success' : (settlement_type === 'due_adjusted' ? 'btn-info text-white' : 'btn-danger')"
+                  @click="submitReturn" :disabled="totalRefundAmount <= 0 || isSubmitting">
                   <i class="fas fa-check-circle"></i>
-                  <span>{{ isSubmitting ? $t('Processing...') : $t('Process Sales Return & Record Refund') }}</span>
+                  <span>{{ isSubmitting ? $t('Processing...') : (settlement_type === 'credit' ? $t('Save Return Credit & Get Exchange Slip') : (settlement_type === 'due_adjusted' ? $t('Adjust Against Invoice Due') : $t('Process Sales Return & Record Refund'))) }}</span>
                 </button>
               </div>
             </div>
@@ -307,9 +395,11 @@ export default {
       returnList: [],
       isSubmitting: false,
       return_reason: 'Client request',
+      settlement_type: 'credit',
       payment_method: 'Cash',
       trxid: '',
       return_note: '',
+      lastReturnResult: null,
     };
   },
   computed: {
@@ -341,6 +431,7 @@ export default {
     selectInvoice(inv) {
       this.selectedInvoice = inv;
       this.return_reason = 'Client request';
+      this.settlement_type = (inv && floatval(inv.invoice_due) > 0) ? 'due_adjusted' : 'credit';
       this.payment_method = 'Cash';
       this.trxid = '';
       this.return_note = '';
@@ -430,6 +521,7 @@ export default {
         invoice_id: this.selectedInvoice.id,
         return_items: returnItems,
         return_reason: this.return_reason,
+        settlement_type: this.settlement_type,
         payment_method: this.payment_method,
         mbanking_type: ['bKash', 'Nagad', 'Rocket'].includes(this.payment_method) ? this.payment_method : null,
         trxid: this.trxid,
@@ -440,10 +532,12 @@ export default {
         if (res.data && res.data.success) {
           const payslip = res.data.payslipno ? ` (Payslip: ${res.data.payslipno})` : '';
           this.$toast((res.data.message || 'Sales return processed successfully!') + payslip, 'success');
+          this.lastReturnResult = res.data;
           this.selectedInvoice = null;
           this.invoices = [];
           this.searchTerm = '';
           this.return_reason = 'Client request';
+          this.settlement_type = 'credit';
           this.payment_method = 'Cash';
           this.trxid = '';
           this.return_note = '';

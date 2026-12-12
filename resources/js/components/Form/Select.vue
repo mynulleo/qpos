@@ -38,6 +38,7 @@
 import { v4 as uuidv4 } from "uuid";
 
 export default {
+    emits: ["update:modelValue", "change"],
     props: {
         modelValue: {
             type: [String, Number],
@@ -116,7 +117,7 @@ export default {
             has_error: false,
             error_message: "",
             uuid: uuidv4(),
-            selected_value: "",
+            selected_value: null,
         };
     },
 
@@ -152,8 +153,9 @@ export default {
         },
 
         modelValue(value) {
-            if (this.selected_value !== value) {
-                this.selected_value = value;
+            const normalized = value ?? null;
+            if (this.selected_value !== normalized) {
+                this.selected_value = normalized;
             }
         },
     },
@@ -174,9 +176,7 @@ export default {
     },
 
     created() {
-        if (this.modelValue) {
-            this.selected_value = this.modelValue;
-        }
+        this.selected_value = this.modelValue ?? null;
     },
 
     mounted() {

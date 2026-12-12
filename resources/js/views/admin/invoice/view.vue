@@ -183,6 +183,10 @@
                     <th class="fs-6 fw-bold text-white" style="color: #ffffff !important;">{{ $t('Net Total Payable:') }}</th>
                     <td class="font-monospace fs-5 fw-bold text-white" style="color: #ffffff !important;">Tk. {{ formatPrice(data.amount) }}</td>
                   </tr>
+                  <tr class="border-bottom" v-if="data.return_adjusted_amount > 0">
+                    <th class="text-success fw-bold">Return Credit Adjusted:</th>
+                    <td class="font-monospace fw-bold text-success">- Tk. {{ formatPrice(data.return_adjusted_amount) }}</td>
+                  </tr>
                   <tr class="border-bottom">
                     <th class="text-success fw-bold">Paid Amount (পরিশোধ):</th>
                     <td class="font-monospace fw-bold text-success">Tk. {{ formatPrice(data.paid_amount) }}</td>
@@ -866,10 +870,6 @@ export default {
         res += ' and ' + convertGroup(paisa) + ' Paisa';
       }
       return res + ' Only';
-    },
-    formatPrice(val) {
-      const f = parseFloat(val);
-      return isNaN(f) ? '0.00' : f.toFixed(2);
     },
     getPaymentStatusBadge(inv) {
       if (inv.payment_status === 'Paid') return 'bg-success';

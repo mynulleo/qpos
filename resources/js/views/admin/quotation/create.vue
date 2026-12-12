@@ -80,10 +80,18 @@
                   {{ data.customer_type === 'wholesale' ? $t('Wholesale') : $t('Retail') }}
                 </span>
               </label>
-              <select class="form-select form-select-sm shadow-sm fw-semibold" v-model="data.customer_type" @change="onCustomerTypeChange">
+              <select
+                v-if="saleNature === 'both'"
+                class="form-select form-select-sm shadow-sm fw-semibold"
+                v-model="data.customer_type"
+                @change="onCustomerTypeChange"
+              >
                 <option value="retail">{{ $t('Retail') }}</option>
                 <option value="wholesale">{{ $t('Wholesale') }}</option>
               </select>
+              <div v-else class="form-control form-control-sm bg-light fw-bold text-center">
+                {{ saleNature === 'wholesale' ? $t('Wholesale Only') : $t('Retail Only') }}
+              </div>
             </div>
 
             <!-- Client / Org Name -->
@@ -707,6 +715,10 @@ export default {
   },
 
   computed: {
+    saleNature() {
+      return (this.$root.site?.sale_nature || "both").toLowerCase();
+    },
+
     calculatedSubTotal() {
       let sum = 0;
       this.details.forEach((row) => {
@@ -770,13 +782,14 @@ export default {
       this.data.total_amount = this.calculatedGrandTotal;
     },
 
-    getItemPriceByCustomerType(item, customerType = this.data.customer_type) {
+    getItemPriceByCustomerType(item, customerType = null) {
       if (!item) return 0;
+      const effectiveType = this.saleNature === "both" ? (customerType || this.data.customer_type || "retail") : this.saleNature;
       const wholesale = Number(item.wholesale_price || 0);
       const retail = Number(item.retail_price || item.selling_price || 0);
       const selling = Number(item.selling_price || 0);
 
-      if (customerType === "wholesale") {
+      if (effectiveType === "wholesale") {
         if (wholesale > 0) return wholesale;
         if (retail > 0) return retail;
         return selling;
@@ -789,6 +802,9 @@ export default {
     },
 
     onCustomerTypeChange() {
+      if (this.saleNature !== "both") {
+        this.data.customer_type = this.saleNature;
+      }
       let updatedCount = 0;
       this.details.forEach((row) => {
         if (row.item_type === "product") {
@@ -817,12 +833,14 @@ export default {
       this.data.client_email = client.email || "";
       this.data.client_address = client.address || "";
 
-      if (client.customer_type) {
+      if (this.saleNature === "both" && client.customer_type) {
         const prevType = this.data.customer_type;
         this.data.customer_type = client.customer_type.toLowerCase();
         if (prevType !== this.data.customer_type) {
           this.onCustomerTypeChange();
         }
+      } else if (this.saleNature !== "both") {
+        this.data.customer_type = this.saleNature;
       }
     },
 
@@ -1166,6 +1184,9 @@ export default {
   },
 
   created() {
+    if (this.saleNature !== "both") {
+      this.data.customer_type = this.saleNature;
+    }
     this.getClients();
     this.getCategories();
     this.fetchItems();
