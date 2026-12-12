@@ -62,9 +62,9 @@
         </div>
       </div>
 
-      <!-- 4. Net Volume -->
+      <!-- 4. Net Volume & Return Credit Adjustments -->
       <div class="col-xl-3 col-md-6 col-12">
-        <div class="card border-0 shadow-sm kpi_card kpi_card_net h-100">
+        <div class="card border-0 shadow-sm kpi_card kpi_card_net h-100" @click="toggleReturnAdjustmentsPanel" role="button" :title="$t('Click to view Sales Return Credits & Adjustments')">
           <div class="card-body p-3 d-flex align-items-center justify-content-between">
             <div>
               <div class="kpi_label text-muted small fw-bold text-uppercase">{{ $t("Net Cash Balance") }}</div>
@@ -72,11 +72,103 @@
                 ৳ {{ this.$filter.money(summaryStats.net_amount) }}
               </div>
               <small class="text-secondary font-monospace" style="font-size: 11px;">
-                <i class="fas fa-wallet text-primary me-1"></i> ({{ $t("Collections - Payments") }})
+                <i class="fas fa-exchange-alt text-success me-1"></i>
+                {{ $t("Ret. Adj:") }} <strong class="text-success">৳ {{ this.$filter.money(returnAdjustmentsSummary.total_adjusted_amount) }}</strong>
+                <span v-if="returnAdjustmentsSummary.total_available_credit > 0" class="text-primary ms-1">
+                  | {{ $t("Credit:") }} ৳ {{ this.$filter.money(returnAdjustmentsSummary.total_available_credit) }}
+                </span>
               </small>
             </div>
             <div class="kpi_icon_wrap bg-dark text-white">
               <i class="fas fa-coins fa-lg"></i>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Collapsible Sales Return Credits & Adjustments Panel inside Payment Module -->
+    <div class="card border-0 shadow-sm mb-3 border-start border-4 border-success" v-if="showReturnAdjustmentsPanel || returnAdjustmentsSummary.adjustments.length > 0 || returnAdjustmentsSummary.unsettled_credits.length > 0">
+      <div class="card-header bg-white py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2 cursor-pointer" @click="showReturnAdjustmentsPanel = !showReturnAdjustmentsPanel">
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <span class="badge bg-success text-white"><i class="fas fa-exchange-alt me-1"></i> {{ $t("Sales Return Credits & Adjustments") }}</span>
+          <span class="small font-monospace text-dark fw-semibold">
+            {{ $t("Adjusted to Invoices:") }}
+            <strong class="text-success">৳ {{ $filter.formatBDT(returnAdjustmentsSummary.total_adjusted_amount) }}</strong>
+            ({{ returnAdjustmentsSummary.adjustments.length }})
+          </span>
+          <span class="small font-monospace text-dark fw-semibold" v-if="returnAdjustmentsSummary.unsettled_credits.length > 0">
+            | {{ $t("Pending Return Credits:") }}
+            <strong class="text-primary">৳ {{ $filter.formatBDT(returnAdjustmentsSummary.total_available_credit) }}</strong>
+            ({{ returnAdjustmentsSummary.unsettled_credits.length }})
+          </span>
+        </div>
+        <button type="button" class="btn btn-xs btn-outline-success fw-semibold">
+          <i class="fas" :class="showReturnAdjustmentsPanel ? 'fa-chevron-up' : 'fa-chevron-down'"></i>
+          {{ showReturnAdjustmentsPanel ? $t('Hide') : $t('View Details') }}
+        </button>
+      </div>
+      <div class="card-body p-3 pt-2" v-show="showReturnAdjustmentsPanel">
+        <div class="row g-3">
+          <div class="col-lg-7" v-if="returnAdjustmentsSummary.adjustments.length > 0">
+            <h6 class="small fw-bold text-uppercase text-muted mb-2">{{ $t("Recent Return Credit Adjustments") }}</h6>
+            <div class="table-responsive border rounded" style="max-height: 220px; overflow-y: auto;">
+              <table class="table table-sm table-hover align-middle mb-0">
+                <thead class="table-light small">
+                  <tr>
+                    <th>{{ $t("Return No") }}</th>
+                    <th>{{ $t("Adjusted Invoice") }}</th>
+                    <th>{{ $t("Client") }}</th>
+                    <th class="text-end">{{ $t("Adjusted (৳)") }}</th>
+                    <th class="text-center">{{ $t("Linked Cash Payment") }}</th>
+                  </tr>
+                </thead>
+                <tbody class="small">
+                  <tr v-for="adj in returnAdjustmentsSummary.adjustments" :key="'adj_' + adj.id">
+                    <td class="font-monospace fw-bold text-success">{{ adj.return_no }}</td>
+                    <td class="font-monospace">
+                      <router-link v-if="adj.invoice_id" :to="`/invoice/bill/${adj.invoice_id}`" target="_blank" class="text-primary fw-semibold text-decoration-none">
+                        #{{ adj.invoice_no }}
+                      </router-link>
+                    </td>
+                    <td>{{ adj.client_name || '-' }}</td>
+                    <td class="text-end font-monospace fw-bold text-success">৳ {{ $filter.formatBDT(adj.adjusted_amount) }}</td>
+                    <td class="text-center font-monospace">
+                      <router-link v-if="adj.payment_id" :to="`/payment/${adj.payment_id}`" class="badge bg-dark text-white text-decoration-none">
+                        #{{ adj.payslipno }} (৳ {{ $filter.formatBDT(adj.cash_amount) }})
+                      </router-link>
+                      <span v-else class="badge bg-info-soft text-info">{{ $t("100% Credit / ৳0 Cash") }}</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div :class="returnAdjustmentsSummary.adjustments.length > 0 ? 'col-lg-5' : 'col-12'" v-if="returnAdjustmentsSummary.unsettled_credits.length > 0">
+            <h6 class="small fw-bold text-uppercase text-muted mb-2">{{ $t("Unsettled Client Return Credits") }}</h6>
+            <div class="table-responsive border rounded" style="max-height: 220px; overflow-y: auto;">
+              <table class="table table-sm table-hover align-middle mb-0">
+                <thead class="table-light small">
+                  <tr>
+                    <th>{{ $t("Return No") }}</th>
+                    <th>{{ $t("Client") }}</th>
+                    <th class="text-end">{{ $t("Available Credit (৳)") }}</th>
+                    <th class="text-center">{{ $t("Action") }}</th>
+                  </tr>
+                </thead>
+                <tbody class="small">
+                  <tr v-for="rc in returnAdjustmentsSummary.unsettled_credits" :key="'rcp_' + rc.id">
+                    <td class="font-monospace fw-bold text-primary">{{ rc.return_no }}</td>
+                    <td>{{ rc.client_name || '-' }}</td>
+                    <td class="text-end font-monospace fw-bold text-primary">৳ {{ $filter.formatBDT(rc.remaining_credit) }}</td>
+                    <td class="text-center">
+                      <router-link :to="{ path: '/payment/create', query: { client_id: rc.client_id } }" class="btn btn-xs btn-outline-primary py-0 px-2">
+                        {{ $t("Settle") }}
+                      </router-link>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -350,7 +442,10 @@
 
       <template v-slot:amount="{ item }">
         <td class="text-end text-nowrap font-monospace fw-bold fs-6" :class="item.payment_type === 'Receive' ? 'text-success' : 'text-primary'">
-          {{ $filter.formatBDT(item.amount) }}
+          <div>{{ $filter.formatBDT(item.amount) }}</div>
+          <div v-if="parseFloat(item.return_adjusted_amount || 0) > 0" class="small text-info fw-semibold" style="font-size: 11px;" :title="$t('Return Credit Adjusted on Linked Invoice')">
+            + Ret. Adj: {{ $filter.formatBDT(item.return_adjusted_amount) }}
+          </div>
         </td>
       </template>
 
@@ -447,6 +542,13 @@ export default {
       clients: [],
       agents: [],
       fundaccounts: [],
+      showReturnAdjustmentsPanel: false,
+      returnAdjustmentsSummary: {
+        adjustments: [],
+        unsettled_credits: [],
+        total_adjusted_amount: 0,
+        total_available_credit: 0,
+      },
     };
   },
 
@@ -614,6 +716,21 @@ export default {
         });
       }
 
+      if (item.return_adjustments && Array.isArray(item.return_adjustments)) {
+        item.return_adjustments.forEach((adj) => {
+          const retNo = adj.sales_return?.return_no || adj.salesReturn?.return_no;
+          if (retNo && !seen.has('ret_' + retNo)) {
+            seen.add('ret_' + retNo);
+            refs.push({
+              type: 'Return Credit',
+              label: `Ret Adj: ${retNo} (৳${this.$filter.formatBDT(adj.adjusted_amount)})`,
+              url: `/report/salesreturn`,
+              icon: 'fas fa-exchange-alt'
+            });
+          }
+        });
+      }
+
       return refs;
     },
 
@@ -645,6 +762,21 @@ export default {
       this.resetAllFilters();
     },
 
+    toggleReturnAdjustmentsPanel() {
+      this.showReturnAdjustmentsPanel = !this.showReturnAdjustmentsPanel;
+    },
+    getReturnAdjustments() {
+      axios.get('getreturnadjustments').then(res => {
+        if (res.data) {
+          this.returnAdjustmentsSummary = {
+            adjustments: res.data.adjustments || [],
+            unsettled_credits: res.data.unsettled_credits || [],
+            total_adjusted_amount: res.data.total_adjusted_amount || 0,
+            total_available_credit: res.data.total_available_credit || 0,
+          };
+        }
+      }).catch(() => {});
+    },
     getClients() {
       axios.get(`clients/`)
         .then((response) => {
@@ -705,6 +837,7 @@ export default {
     this.getRouteName(this.model);
     this.page_title = `Payment & Vouchers`;
     this.search();
+    this.getReturnAdjustments();
     this.getClients();
     this.getAgents();
     this.getFundAccounts();

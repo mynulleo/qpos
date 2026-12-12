@@ -94,6 +94,7 @@ Route::middleware(['auth:admin', 'tenantDB', 'checkExpiry'])->group(function () 
     Route::get('getsalarysheetdata', [App\Http\Controllers\Admin\SalarySheetController::class, 'getsalarysheetdata']);
     Route::get('getclientdueinvoices/{clientid?}', [App\Http\Controllers\Admin\PaymentController::class, 'clientDueInvoices'])->name('Payment.clientDueInvoices');
     Route::get('getclientreturncredits/{clientid?}', [App\Http\Controllers\Admin\PaymentController::class, 'clientReturnCredits'])->name('Payment.clientReturnCredits');
+    Route::get('getreturnadjustments', [App\Http\Controllers\Admin\PaymentController::class, 'getReturnAdjustments'])->name('Payment.getReturnAdjustments');
     Route::get('getclientbyid/{clientid?}', [App\Http\Controllers\Admin\ClientController::class, 'getClientByID'])->name('Client.getClientByID');
     Route::get('getsupplierbyid/{supid?}', [App\Http\Controllers\Admin\SupplierController::class, 'getSupplierByID'])->name('Supplier.getSupplierByID');
     Route::get('getpurchaseinvoices/{supid?}', [App\Http\Controllers\Admin\PaymentController::class, 'supplierPurchaseInvoices'])->name('Payment.supplierPurchaseInvoices');
@@ -147,6 +148,9 @@ Route::middleware(['auth:admin', 'tenantDB', 'checkExpiry'])->group(function () 
     
     // Label Print & Barcode Utility Routes
     Route::get('generate-item-barcode', [App\Http\Controllers\Admin\ItemController::class, 'getGeneratedBarcode']);
+    Route::get('bulkdataimport/search-items', [App\Http\Controllers\Admin\BulkDataImportController::class, 'searchItemsForExport'])->name('bulkdataimport.searchItems');
+    Route::match(['get', 'post'], 'bulkdataimport/export-items', [App\Http\Controllers\Admin\BulkDataImportController::class, 'exportItems'])->name('bulkdataimport.exportItems');
+    Route::get('bulkdataimport/export-items-csv', [App\Http\Controllers\Admin\BulkDataImportController::class, 'exportItemsCsv'])->name('bulkdataimport.exportItemsCsv');
 
     // User Permission Based Routing...
     Route::middleware('auth.access')->group(function () {

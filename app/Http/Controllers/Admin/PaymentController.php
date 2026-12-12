@@ -47,7 +47,10 @@ class PaymentController extends BaseController
             'payment_details.invoice:id,invoice_no',
             'payment_details.purchase:id,invoiceno',
             'sales_return:id,payment_id,return_no',
-            'warranty_claim:id,payment_id,claim_no'
+            'warranty_claim:id,payment_id,claim_no',
+            'return_adjustments:id,payment_id,sales_return_id,invoice_id,adjusted_amount,adjustment_date',
+            'return_adjustments.salesReturn:id,return_no,total_refund_amount',
+            'return_adjustments.invoice:id,invoice_no'
         ];
 
         if ($hasInvoicePaymentId) {
@@ -138,6 +141,12 @@ class PaymentController extends BaseController
                             $cq->where('name', 'like', "%{$val}%")
                                 ->orWhere('clientid', 'like', "%{$val}%")
                                 ->orWhere('mobile', 'like', "%{$val}%");
+                        })
+                        ->orWhereHas('return_adjustments.salesReturn', function ($rq) use ($val) {
+                            $rq->where('return_no', 'like', "%{$val}%");
+                        })
+                        ->orWhereHas('sales_return', function ($srq) use ($val) {
+                            $srq->where('return_no', 'like', "%{$val}%");
                         })
                         ->orWhereHas('supplier', function ($sq) use ($val) {
                             $sq->where('org_name', 'like', "%{$val}%")
@@ -424,6 +433,73 @@ class PaymentController extends BaseController
     }
 
     /**
+     * List Sales Return Credit Adjustments and active Unsettled Return Credits for Payment Index visibility.
+     */
+    public function getReturnAdjustments()
+    {
+        $adjustments = SalesReturnAdjustment::with([
+            'salesReturn:id,return_no,return_date,total_refund_amount,settlement_type',
+            'invoice:id,invoice_no,invoice_date,amount,paid_amount,return_adjusted_amount',
+            'payment:id,payslipno,payment_date,amount',
+            'client:id,name,mobile',
+        ])
+            ->where('status', 'active')
+            ->latest('id')
+            ->limit(30)
+            ->get()
+            ->map(function ($adj) {
+                return [
+                    'id'              => $adj->id,
+                    'sales_return_id' => $adj->sales_return_id,
+                    'return_no'       => optional($adj->salesReturn)->return_no,
+                    'return_total'    => (float) optional($adj->salesReturn)->total_refund_amount,
+                    'invoice_id'      => $adj->invoice_id,
+                    'invoice_no'      => optional($adj->invoice)->invoice_no,
+                    'invoice_amount'  => (float) optional($adj->invoice)->amount,
+                    'payment_id'      => $adj->payment_id,
+                    'payslipno'       => optional($adj->payment)->payslipno,
+                    'cash_amount'     => (float) optional($adj->payment)->amount,
+                    'client_id'       => $adj->client_id,
+                    'client_name'     => optional($adj->client)->name,
+                    'client_mobile'   => optional($adj->client)->mobile,
+                    'adjusted_amount' => (float) $adj->adjusted_amount,
+                    'adjustment_date' => $adj->adjustment_date,
+                    'note'            => $adj->note,
+                ];
+            });
+
+        $unsettledCredits = SalesReturn::with(['client:id,name,mobile', 'invoice:id,invoice_no'])
+            ->where('status', 'active')
+            ->where('is_settled', 0)
+            ->latest('id')
+            ->limit(30)
+            ->get()
+            ->filter(fn($sr) => (float) $sr->remaining_credit > 0.01)
+            ->values()
+            ->map(function ($sr) {
+                return [
+                    'id'               => $sr->id,
+                    'return_no'        => $sr->return_no,
+                    'return_date'      => $sr->return_date,
+                    'invoice_id'       => $sr->invoice_id,
+                    'invoice_no'       => optional($sr->invoice)->invoice_no,
+                    'client_id'        => $sr->client_id,
+                    'client_name'      => optional($sr->client)->name,
+                    'client_mobile'    => optional($sr->client)->mobile,
+                    'total_refund'     => (float) $sr->total_refund_amount,
+                    'remaining_credit' => round((float) $sr->remaining_credit, 2),
+                ];
+            });
+
+        return response()->json([
+            'adjustments'            => $adjustments,
+            'unsettled_credits'      => $unsettledCredits,
+            'total_adjusted_amount'  => round((float) $adjustments->sum('adjusted_amount'), 2),
+            'total_available_credit' => round((float) $unsettledCredits->sum('remaining_credit'), 2),
+        ]);
+    }
+
+    /**
      * Display the specified resource.
      *
      * @param  \App\Models\Payment  $payment
@@ -438,7 +514,7 @@ class PaymentController extends BaseController
         $payment = Payment::with([
             'payment_details',
             'payment_details.account',
-            'payment_details.invoice:id,invoice_no,invoice_date,amount',
+            'payment_details.invoice:id,invoice_no,invoice_date,amount,paid_amount,return_adjusted_amount',
             'payment_details.purchase:id,invoiceno,purchase_date,total_amount',
             'payment_details.grn:id,grn_no,grn_date,total_amount',
             'payment_details.warranty_claim:id,claim_no,serial_no',
@@ -446,6 +522,9 @@ class PaymentController extends BaseController
             'payment_details.expense:id,expenseid,expense_date,total_amount',
             'payment_details.loan_info:id,trnsid,trns_date,amount',
             'payment_details.salary_sheet:id,title,month,year',
+            'return_adjustments:id,payment_id,sales_return_id,invoice_id,client_id,adjusted_amount,adjustment_date,note',
+            'return_adjustments.salesReturn:id,return_no,return_date,total_refund_amount',
+            'return_adjustments.invoice:id,invoice_no,amount,paid_amount,return_adjusted_amount',
             'client:id,name,mobile,address',
             'supplier:id,org_name,mobile,address',
             'employee:id,full_name,mobile,address',
@@ -495,6 +574,22 @@ class PaymentController extends BaseController
             'can_delete'            => $payment->can_delete,
             'lock_reason'           => $payment->lock_reason,
             'invoice_numbers'       => $payment->invoice_numbers,
+            'return_adjusted_amount'=> round((float) $payment->return_adjustments->sum('adjusted_amount'), 2),
+            'return_adjustments'    => $payment->return_adjustments->map(function ($adj) {
+                return [
+                    'id'                 => $adj->id,
+                    'sales_return_id'    => $adj->sales_return_id,
+                    'return_no'          => optional($adj->salesReturn)->return_no,
+                    'return_date'        => optional($adj->salesReturn)->return_date,
+                    'total_refund_amount'=> (float) optional($adj->salesReturn)->total_refund_amount,
+                    'invoice_id'         => $adj->invoice_id,
+                    'invoice_no'         => optional($adj->invoice)->invoice_no,
+                    'invoice_amount'     => (float) optional($adj->invoice)->amount,
+                    'adjusted_amount'    => (float) $adj->adjusted_amount,
+                    'adjustment_date'    => $adj->adjustment_date,
+                    'note'               => $adj->note,
+                ];
+            })->values(),
 
             // payto section
             'payto' => [
@@ -517,6 +612,9 @@ class PaymentController extends BaseController
                         $refUrl = $d->reference_id ? "/invoice/{$d->reference_id}" : null;
                         $refDate = optional($d->invoice)->invoice_date;
                         $refTotal = (float)optional($d->invoice)->amount;
+                        if ($d->invoice && $d->due_amount === null) {
+                            $invDueNow = max(0, (float) $d->invoice->amount - (float) $d->invoice->paid_amount - (float) ($d->invoice->return_adjusted_amount ?? 0));
+                        }
                         break;
                     case 'Purchase':
                         $refDocNo = optional($d->purchase)->invoiceno;

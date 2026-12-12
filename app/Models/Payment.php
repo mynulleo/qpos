@@ -86,6 +86,11 @@ class Payment extends BaseModel
         return $this->hasOne(SalesReturn::class, 'payment_id', 'id');
     }
 
+    public function return_adjustments()
+    {
+        return $this->hasMany(SalesReturnAdjustment::class, 'payment_id', 'id');
+    }
+
     public function warranty_claim()
     {
         return $this->hasOne(WarrantyClaim::class, 'payment_id', 'id');
@@ -96,7 +101,15 @@ class Payment extends BaseModel
         return $this->hasMany(Invoice::class, 'payment_id', 'id');
     }
 
-    protected $appends = ['can_edit', 'can_delete', 'lock_reason', 'invoice_numbers'];
+    protected $appends = ['can_edit', 'can_delete', 'lock_reason', 'invoice_numbers', 'return_adjusted_amount'];
+
+    public function getReturnAdjustedAmountAttribute()
+    {
+        if ($this->relationLoaded('return_adjustments')) {
+            return round((float) $this->return_adjustments->sum('adjusted_amount'), 2);
+        }
+        return 0.0;
+    }
 
     public function getInvoiceNumbersAttribute()
     {
