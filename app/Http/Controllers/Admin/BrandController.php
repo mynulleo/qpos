@@ -21,7 +21,7 @@ class BrandController extends BaseController
      */
     public function index(Request $request)
     {
-        $query = Brand::with('category:id,title')->orderBy('sorting', 'asc')->latest('id');
+        $query = Brand::with('category:id,title');
 
         if ($request->field_name && $request->value) {
             $query->whereLike($request->field_name, $request->value);
@@ -36,9 +36,9 @@ class BrandController extends BaseController
         }
 
         if ($request->allData) {
-            return $query->get();
+            return $query->orderBy('sorting', 'asc')->latest('id')->get();
         } else {
-            $datas = $query->paginate($request->pagination ?? 10);
+            $datas = $query->latest('id')->paginate($request->pagination ?? 10);
             return new Resource($datas);
         }
     }
@@ -64,6 +64,14 @@ class BrandController extends BaseController
         if ($this->validateCheck($request)) {
             try {
                 $data = $request->all();
+                $rawSort = $request->input('sorting', $request->input('sort'));
+                if ($rawSort === null || $rawSort === '') {
+                    $data['sorting'] = intval(Brand::max('sorting')) + 1;
+                } else {
+                    $data['sorting'] = intval($rawSort);
+                }
+                unset($data['sort']);
+
                 $res = Brand::create($data);
                 return $this->responseReturn("create", $res);
             } catch (Exception $ex) {
@@ -119,6 +127,14 @@ class BrandController extends BaseController
         if ($this->validateCheck($request, $brand->id)) {
             try {
                 $data = $request->all();
+                $rawSort = $request->input('sorting', $request->input('sort'));
+                if ($rawSort === null || $rawSort === '') {
+                    $data['sorting'] = intval($brand->sorting ?? 0);
+                } else {
+                    $data['sorting'] = intval($rawSort);
+                }
+                unset($data['sort']);
+
                 $brand->fill($data)->save();
 
                 return $this->responseReturn("update", $brand);

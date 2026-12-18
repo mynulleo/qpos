@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Base;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class SortingController extends Controller
 {
@@ -78,13 +79,27 @@ class SortingController extends Controller
             'model' => 'required|string',
         ]);
 
-        /*-----MODLE DEFINE-----*/
+        /*-----MODEL DEFINE-----*/
         $explode = explode('-', $request->model);
         $implode = implode('\\', $explode);
         $model_name = '\\App\\Models\\' . $implode;
-        $model = $model_name::latest('sorting')->first();
 
-        $lastSorting = intval($model?->sorting) + 1;
+        if (!class_exists($model_name)) {
+            return response()->json(1);
+        }
+
+        $instance = new $model_name;
+        $table = $instance->getTable();
+        $sortCol = Schema::hasColumn($table, 'sorting')
+            ? 'sorting'
+            : (Schema::hasColumn($table, 'sort') ? 'sort' : null);
+
+        if (!$sortCol) {
+            return response()->json(1);
+        }
+
+        $maxSorting = $model_name::max($sortCol);
+        $lastSorting = intval($maxSorting) + 1;
 
         return response()->json($lastSorting);
     }

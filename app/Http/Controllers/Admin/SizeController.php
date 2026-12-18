@@ -22,16 +22,16 @@ class SizeController extends BaseController
      * @return \Illuminate\Http\Response
      */
     public function index(Request $request)
-    {   
-        $query = Size::oldest('sort');
+    {
+        $query = Size::query();
         if ($request->field_name && $request->value) {
             $query->whereLike( $request->field_name, $request->value );
         }
 
-      if ($request->allData) {
-            return $query->get();
+        if ($request->allData) {
+            return $query->oldest('sort')->latest('id')->get();
         } else {
-            $datas = $query->paginate($request->pagination);
+            $datas = $query->latest('id')->paginate($request->pagination ?? 10);
             return new Resource($datas);
         }
     }
@@ -56,9 +56,13 @@ class SizeController extends BaseController
     {
         if ($this->validateCheck($request)) {
             try {
-                $data = $request->all();
+                $data = $request->except(['sorting']);
+                $sortVal = $request->input('sort', $request->input('sorting'));
+                $data['sort'] = ($sortVal !== null && $sortVal !== '')
+                    ? (int) $sortVal
+                    : (((int) Size::max('sort')) + 1);
                 // push the insert text
-                $res = Size::create($data); 
+                $res = Size::create($data);
                 return $this->responseReturn( "create", $res );
             } catch (Exception $ex) {
                 return response()->json( ['exception' => $ex->errorInfo ?? $ex->getMessage()], 422 );
@@ -102,7 +106,11 @@ class SizeController extends BaseController
     {
         if ($this->validateCheck($request, $size->id)) {
             try {
-                $data = $request->all();
+                $data = $request->except(['sorting']);
+                $sortVal = $request->input('sort', $request->input('sorting'));
+                $data['sort'] = ($sortVal !== null && $sortVal !== '')
+                    ? (int) $sortVal
+                    : (int) ($size->sort ?? 0);
                 // push the update text
                 $size->fill( $data )->save();
 
@@ -120,10 +128,8 @@ class SizeController extends BaseController
      * @return \Illuminate\Http\Response
      */
     public function destroy(Size $size)
-    {   
+    {
         // delete
-
-
         $res = $size->delete();
         return $this->responseReturn( "delete", $res );
     }

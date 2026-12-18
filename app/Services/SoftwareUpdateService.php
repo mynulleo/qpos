@@ -149,8 +149,8 @@ class SoftwareUpdateService
                     }
                 }
 
-                // Check if migration is adding a column that already exists
-                if (preg_match("/Schema::table\s*\(\s*['\"]([^'\"]+)['\"].*?->(?:string|integer|bigInteger|tinyInteger|boolean|text|decimal|date|enum)\s*\(\s*['\"]([^'\"]+)['\"]/s", $fileContent, $colMatches)) {
+                // Check if migration is adding a column that already exists (skip check if altering with ->change())
+                if (!str_contains($fileContent, '->change()') && preg_match("/Schema::table\s*\(\s*['\"]([^'\"]+)['\"].*?->(?:string|integer|bigInteger|tinyInteger|boolean|text|decimal|date|enum)\s*\(\s*['\"]([^'\"]+)['\"]/s", $fileContent, $colMatches)) {
                     $tableName = $colMatches[1];
                     $columnName = $colMatches[2];
                     if (Schema::hasTable($tableName) && Schema::hasColumn($tableName, $columnName)) {

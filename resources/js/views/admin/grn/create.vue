@@ -925,19 +925,33 @@
               <!-- Color Variant -->
               <div :class="isElectronicsShop ? 'col-md-6' : 'col-md-4'">
                 <label class="form-label small fw-bold text-dark mb-1">{{ $t('Color') }}</label>
-                <select class="form-select form-select-sm" v-model="modalForm.color_id">
-                  <option :value="null">{{ $t('-- Standard / None --') }}</option>
-                  <option v-for="c in colors" :key="c.id" :value="c.id">{{ c.title }}</option>
-                </select>
+                <v-select
+                  v-model="modalForm.color_id"
+                  label="title"
+                  :reduce="(obj) => obj.id"
+                  :options="colors"
+                  :placeholder="$t('-- Standard / None --')"
+                  :closeOnSelect="true"
+                  :appendToBody="true"
+                  :clearable="true"
+                  class="modal-vselect"
+                />
               </div>
 
               <!-- Size Variant (Hidden for Electronics) -->
               <div class="col-md-4" v-if="!isElectronicsShop">
                 <label class="form-label small fw-bold text-dark mb-1">{{ $t('Size') }}</label>
-                <select class="form-select form-select-sm" v-model="modalForm.size_id">
-                  <option :value="null">{{ $t('-- Standard / None --') }}</option>
-                  <option v-for="s in sizes" :key="s.id" :value="s.id">{{ s.title }}</option>
-                </select>
+                <v-select
+                  v-model="modalForm.size_id"
+                  label="title"
+                  :reduce="(obj) => obj.id"
+                  :options="sizes"
+                  :placeholder="$t('-- Standard / None --')"
+                  :closeOnSelect="true"
+                  :appendToBody="true"
+                  :clearable="true"
+                  class="modal-vselect"
+                />
               </div>
 
               <!-- Auto-detected Unit Display Badge -->
