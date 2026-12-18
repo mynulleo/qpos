@@ -56,7 +56,11 @@ class ColorController extends BaseController
     {
         if ($this->validateCheck($request)) {
             try {
-                $data = $request->all();
+                $data = $request->except(['sorting']);
+                $sortVal = $request->input('sort', $request->input('sorting'));
+                $data['sort'] = ($sortVal !== null && $sortVal !== '')
+                    ? (int) $sortVal
+                    : (((int) Color::max('sort')) + 1);
                 // push the insert text
                 $res = Color::create($data); 
                 return $this->responseReturn( "create", $res );
@@ -102,7 +106,11 @@ class ColorController extends BaseController
     {
         if ($this->validateCheck($request, $color->id)) {
             try {
-                $data = $request->all();
+                $data = $request->except(['sorting']);
+                $sortVal = $request->input('sort', $request->input('sorting'));
+                $data['sort'] = ($sortVal !== null && $sortVal !== '')
+                    ? (int) $sortVal
+                    : (int) ($color->sort ?? 0);
                 // push the update text
                 $color->fill( $data )->save();
 

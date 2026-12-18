@@ -513,11 +513,28 @@ class LibController extends Controller
     public function getbrands($category_id = null)
     {
         $catId = $category_id ?: request('category_id');
-        $query = Brand::where('status', 'active')->orderBy('sorting', 'asc');
-        if (!empty($catId)) {
-            $query->where('category_id', $catId);
+        $includeGlobal = request()->boolean('include_global');
+        $query = Brand::where('status', 'active');
+
+        if ($includeGlobal) {
+            if (!empty($catId)) {
+                $query->where(function ($q) use ($catId) {
+                    $q->whereNull('category_id')
+                      ->orWhere('category_id', $catId);
+                })->orderByRaw('CASE WHEN category_id IS NULL THEN 0 ELSE 1 END');
+            } else {
+                $query->whereNull('category_id');
+            }
+        } elseif (!empty($catId)) {
+            $query->where(function ($q) use ($catId) {
+                $q->whereNull('category_id')
+                  ->orWhere('category_id', $catId);
+            });
         }
-        return $query->get(['id', 'title', 'category_id']);
+
+        return $query->orderBy('sorting', 'asc')
+            ->orderBy('id', 'asc')
+            ->get(['id', 'title', 'category_id']);
     }
 
     public function getseries($brand_id = null)

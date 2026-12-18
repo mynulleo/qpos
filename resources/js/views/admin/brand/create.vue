@@ -221,33 +221,35 @@
     </div>
 
     <!-- Action Buttons Footer -->
-    <div class="col-12 mt-3">
-      <div class="card border shadow-sm rounded-3 bg-white">
-        <div class="card-body py-2.5 px-3 d-flex align-items-center justify-content-between flex-wrap gap-2">
-          <div class="text-muted small">
-            <i class="fas fa-asterisk text-danger me-1" style="font-size: 8px;"></i>
-            {{ $t('Fields marked with red asterisk are mandatory.') }}
-          </div>
-          <div class="d-flex align-items-center gap-2">
-            <router-link :to="{ name: 'brand.index' }" class="btn btn-outline-secondary btn-sm px-3 py-1.5 rounded-2">
-              <i class="fas fa-times me-1"></i> {{ $t('Cancel') }}
-            </router-link>
-            <button
-              type="button"
-              class="btn btn-light border btn-sm px-3 py-1.5 rounded-2 text-muted"
-              @click="resetForm"
-              v-if="!$route.params.id"
-            >
-              <i class="fas fa-redo me-1"></i> {{ $t('Reset') }}
-            </button>
-            <button type="submit" class="btn btn-primary btn-sm px-4 py-1.5 rounded-2 fw-semibold shadow-sm">
-              <i class="fas fa-save me-1.5"></i>
-              {{ $route.params.id ? $t('Update Brand') : $t('Save Brand') }}
-            </button>
+    <template #form_footer>
+      <div class="col-12 mt-3">
+        <div class="card border shadow-sm rounded-3 bg-white">
+          <div class="card-body py-2.5 px-3 d-flex align-items-center justify-content-between flex-wrap gap-2">
+            <div class="text-muted small">
+              <i class="fas fa-asterisk text-danger me-1" style="font-size: 8px;"></i>
+              {{ $t('Fields marked with red asterisk are mandatory.') }}
+            </div>
+            <div class="d-flex align-items-center gap-2">
+              <router-link :to="{ name: 'brand.index' }" class="btn btn-outline-secondary btn-sm px-3 py-1.5 rounded-2">
+                <i class="fas fa-times me-1"></i> {{ $t('Cancel') }}
+              </router-link>
+              <button
+                type="button"
+                class="btn btn-light border btn-sm px-3 py-1.5 rounded-2 text-muted"
+                @click="resetForm"
+                v-if="!$route.params.id"
+              >
+                <i class="fas fa-redo me-1"></i> {{ $t('Reset') }}
+              </button>
+              <button type="submit" class="btn btn-primary btn-sm px-4 py-1.5 rounded-2 fw-semibold shadow-sm" :disabled="$root.submit">
+                <i class="fas fa-save me-1.5"></i>
+                {{ $route.params.id ? $t('Update Brand') : $t('Save Brand') }}
+              </button>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </template>
   </create-form>
 </template>
 
@@ -296,11 +298,23 @@ export default {
   },
 
   methods: {
+    fetchNextSorting() {
+      axios
+        .get('get-last-sorting', { params: { model: 'Brand' } })
+        .then((res) => {
+          const val = parseInt(res.data, 10);
+          this.data.sorting = Number.isFinite(val) && val > 0 ? val : 1;
+        })
+        .catch(() => {
+          if (!this.data.sorting) this.data.sorting = 1;
+        });
+    },
+
     resetForm() {
       this.data.category_id = null;
       this.data.title = '';
       this.data.status = 'active';
-      this.get_sorting(this.ucfirst(this.model));
+      this.fetchNextSorting();
     },
 
     submit: function (e) {
@@ -317,11 +331,16 @@ export default {
         }
 
         if (res) {
+          const parsedSort = parseInt(this.data.sorting, 10);
+          const payload = {
+            ...this.data,
+            sorting: Number.isFinite(parsedSort) ? parsedSort : 0,
+          };
           const id = this.data.id || this.$route.params.id;
           if (id) {
-            this.update(this.model, this.data, id);
+            this.update(this.model, payload, id);
           } else {
-            this.store(this.model, this.data);
+            this.store(this.model, payload);
           }
         }
       });
@@ -342,7 +361,7 @@ export default {
       this.get_data(`${this.model}/${this.$route.params.id}`);
     } else {
       this.page_title = this.headline(this.model) + ' Create';
-      this.get_sorting(this.ucfirst(this.model));
+      this.fetchNextSorting();
     }
     this.getCategories();
   },

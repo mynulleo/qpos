@@ -117,7 +117,7 @@
                 <!-- 3. Brand -->
                 <Select title='Brand' v-model='data.brand_id' field='data.brand_id' label='title'
                   :reduce='(obj) => obj.id' col="4" :options='brands'
-                  :placeholder="data.category_id ? (brands.length ? '--Select Brand--' : 'No Brand in Category') : '--Select Category First--'"
+                  :placeholder="brands.length ? '--Select Brand--' : 'No Brand Available'"
                   :closeOnSelect='true'
                   :required='false' />
                 
@@ -418,13 +418,8 @@ export default {
   },
 
   watch: {
-    'data.category_id'(newVal, oldVal) {
+    'data.category_id'(newVal) {
       this.getBrands(newVal);
-      if (oldVal && newVal !== oldVal) {
-        this.data.brand_id = null;
-        this.data.series_id = null;
-        this.seriesList = [];
-      }
     },
     'data.brand_id'(newVal, oldVal) {
       this.getSeries(newVal);
@@ -549,14 +544,19 @@ export default {
         });
     },
     getBrands(categoryId = null) {
-      const catId = categoryId || this.data.category_id;
-      if (!catId) {
-        this.brands = [];
-        return;
-      }
-      axios.get(`getbrands/${catId}`)
+      const catId = categoryId !== null && categoryId !== undefined ? categoryId : this.data.category_id;
+      const url = catId ? `getbrands/${catId}` : 'getbrands';
+      axios.get(url, { params: { include_global: 1 } })
         .then((response) => {
-          this.brands = response.data;
+          this.brands = response.data || [];
+          if (this.data.brand_id) {
+            const exists = this.brands.some((b) => String(b.id) === String(this.data.brand_id));
+            if (!exists) {
+              this.data.brand_id = null;
+              this.data.series_id = null;
+              this.seriesList = [];
+            }
+          }
         });
     },
     getSeries(brandId = null) {
@@ -597,9 +597,7 @@ export default {
     if (this.$route.params.id) {
       this.page_title = this.headline(this.model) + ' Edit';
       this.get_data(`${this.model}/${this.$route.params.id}`).then(() => {
-        if (this.data.category_id) {
-          this.getBrands(this.data.category_id);
-        }
+        this.getBrands(this.data.category_id);
         if (this.data.brand_id) {
           this.getSeries(this.data.brand_id);
         }
@@ -648,6 +646,7 @@ export default {
     } else {
       this.page_title = this.headline(this.model) + ' Create';
       this.fetchGeneratedBarcode();
+      this.getBrands();
     }
     this.getCategories();
     this.getUnits();
